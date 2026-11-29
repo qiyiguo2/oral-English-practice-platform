@@ -37,6 +37,9 @@
                  autocapitalize="none" autocorrect="off" spellcheck="false">
         </div>
         <div class="form-text">码里没有 0 / O / 1 / I / l 这几个容易看错的字符。</div>
+        {# 输入后即时提示能不能用（/api/invite/check），但提交时服务器仍会再校验一遍；
+           脚本只在注册开放且需要邀请码时加载，下面那行状态永远由 JS 填写。 #}
+        <div class="form-text" id="invite-status" aria-live="polite"></div>
       </div>
       {% endif %}
       <div class="mb-3">
@@ -72,4 +75,52 @@
     {% endif %}
   </div>
 </div>
+{% endblock %}
+
+{% block scripts %}
+{% if gate.form_open and gate.invite_required %}
+<script>
+// 邀请码即时校验：填完稍等半秒问一次服务器，比填完整张表再被拒好受得多。
+// 结果只作提示，真正的闸门在 POST /register（服务端以当时库里的状态为准）。
+(() => {
+  const input = document.getElementById("invite_code");
+  const box = document.getElementById("invite-status");
+  if (!input || !box) return;
+
+  let timer = null;
+  let ticket = 0;
+
+  function show(text, cls) {
+    box.className = "form-text" + (cls ? " " + cls : "");
+    box.textContent = text || "";
+  }
+
+  async function check() {
+    const code = input.value.trim();
+    if (!code) { show(""); return; }
+    const mine = ++ticket;
+    try {
+      const res = await fetch("/api/invite/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code })
+      });
+      const data = await res.json();
+      if (mine !== ticket) return;          // 期间又敲了字，这次结果作废
+      show(data.message || "", data.ok ? "text-success" : "text-danger");
+    } catch (err) {
+      if (mine === ticket) show("暂时无法校验邀请码，提交时服务器还会再检查一次", "text-muted");
+    }
+  }
+
+  input.addEventListener("input", () => {
+    show("正在检查…", "text-muted");
+    clearTimeout(timer);
+    timer = setTimeout(check, 500);
+  });
+  input.addEventListener("blur", check);
+  if (input.value.trim()) check();          // 表单回显（比如别的字段填错重来）时顺手校验
+})();
+</script>
+{% endif %}
 {% endblock %}
