@@ -85,8 +85,16 @@ def _assemble_questions(by_item, group_key, count, voice, with_sentence=False):
     for seq, opts in enumerate(chosen, start=1):
         shuffled = list(opts[:2])
         random.shuffle(shuffled)  # 避免正确项总落在同一个编号上
-        # 选项只给编号和单词（句子题多给整句文本，作答时不显示，回看时才用得上）
-        options = [{"index": i + 1, "word": opt["word"]} for i, opt in enumerate(shuffled)]
+        # 选项只给编号和单词（句子题多给整句文本，作答时不显示，回看时才用得上）。
+        # 两个选项各自的音频路径也带上：结果页要能对比着听两边的录音（issue #14）。
+        # 下发给学生的题里由 app.api_vowel_questions 把这几个字段换成 URL 后删掉，
+        # 只有服务器留的快照里才有。
+        options = [{
+            "index": i + 1,
+            "word": opt["word"],
+            "audio_f": opt.get("f"),
+            "audio_m": opt.get("m"),
+        } for i, opt in enumerate(shuffled)]
         if with_sentence:
             for option, source in zip(options, shuffled):
                 option["sentence"] = source["sentence"]

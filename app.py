@@ -1143,6 +1143,15 @@ def result_page(session_id):
         item["recording_url"] = audio_url(rec["recording_path"]) or ""
         # Jinja 会把 None 渲染成字符串 "None"，模板里的 if (url) 判断会被骗过
         item["audio_url"] = item.get("audio_url") or ""
+        if item.get("type") == "vowel":
+            # 对比听（issue #14）：两个选项各挑同一发音人的音频；本次播的那条
+            # 也一并标出来。audio_urls 是 2026-11-29 之后存的快照才有的字段，
+            # 老会话只有 audio_url，模板里那条「再听一遍」就是给它们留的。
+            voice = item.get("voice") or ""
+            for opt in item.get("options") or []:
+                urls = opt.get("audio_urls") or {}
+                opt["play_url"] = urls.get(voice) or urls.get("f") or urls.get("m") or ""
+            item["compare_urls"] = [opt["play_url"] for opt in item.get("options") or []]
         items.append(item)
 
     try:
@@ -1182,6 +1191,16 @@ def api_vowel_questions():
     for q in questions:
         q["audio_url"] = audio_url(q["audio"])
         q.pop("audio", None)
+        # 两个选项各自的音频（同一发音人）转成 URL 存进快照，供结果页对比听。
+        # server 模式下发前会再删掉：作答前把两份候选音频都递到学生手里，
+        # 等于让人拿播放的那条去和它们比对，把听力题变成计算题（见下面 replace 那步）。
+        for opt in q.get("options") or []:
+            urls = {g: audio_url(opt.get("audio_" + g))
+                    for g in practice.VOWEL_VOICES if opt.get("audio_" + g)}
+            opt.pop("audio_f", None)
+            opt.pop("audio_m", None)
+            if urls:
+                opt["audio_urls"] = urls
     refused = register_questions(
         data, ("vowel",), [grading.snapshot_vowel(q, mode) for q in questions])
     if refused:
@@ -1193,6 +1212,8 @@ def api_vowel_questions():
         for q in questions:
             q.pop("answer", None)
             q["audio_url"] = url_for("practice_audio", session_id=sid, seq=q["seq"])
+            for opt in q.get("options") or []:
+                opt.pop("audio_urls", None)
     return jsonify({
         "questions": questions,
         "mode": mode,
