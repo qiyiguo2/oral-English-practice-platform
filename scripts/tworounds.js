@@ -349,7 +349,11 @@
         if (timer) timer.stop(true);
       };
       $("answer-submit").onclick = finishEarly;
-      $("answer-input").onkeydown = e => { if (e.key === "Enter") finishEarly(); };
+      // 中文输入法用回车选字时也会派发 keydown(key=Enter)：此时 isComposing 为真
+      // （部分安卓浏览器只给 keyCode 229），不能当成「交卷」，否则会把半截拼音交上去。
+      $("answer-input").onkeydown = e => {
+        if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) finishEarly();
+      };
 
       if (cfg.playAudioRound2) await playStandard(word);
 

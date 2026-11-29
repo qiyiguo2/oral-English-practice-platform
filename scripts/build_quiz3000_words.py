@@ -27,7 +27,6 @@ if hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_SOURCE = r"C:\Users\10420\Desktop\English\In-class RecitingQuiz3000-Std\In-class RecitingQuiz3000-Std"
 DEFAULT_OUT = os.path.join(BASE_DIR, "scripts", "quiz3000_words.json")
 
 # <词>.<f|m>.mp3：性别标记是最后一段，前面整串都是词形
@@ -252,10 +251,15 @@ def scan_package(source):
 
 def main():
     parser = argparse.ArgumentParser(description="用 ECDICT 给 Quiz3000 的词补释义")
-    parser.add_argument("--source", default=os.environ.get("QUIZ3000_DIR", DEFAULT_SOURCE))
+    # 和 import_quiz3000.py 一样：源目录因机器而异，仓库里不放作者本机路径
+    parser.add_argument("--source", default=os.environ.get("QUIZ3000_DIR"),
+                        help="录音包目录；不写则读环境变量 QUIZ3000_DIR")
     parser.add_argument("--dict", required=True, help="ECDICT 的 ecdict.csv 路径")
     parser.add_argument("--out", default=DEFAULT_OUT)
     args = parser.parse_args()
+
+    if not args.source:
+        parser.error("请用 --source 指定录音包目录，或设置环境变量 QUIZ3000_DIR")
 
     for path, label in ((args.source, "录音包目录"), (args.dict, "ECDICT 词典")):
         if not os.path.exists(path):

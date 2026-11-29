@@ -474,7 +474,10 @@ const LocalStore = (() => {
             session_id: newId,
             seq,
             question: rec.question && typeof rec.question === "object" ? rec.question : {},
-            user_answer: rec.user_answer === undefined ? null : String(rec.user_answer).slice(0, 200),
+            // 导出文件里的 null 也要原样存成 null：只判 undefined 的话 String(null)
+            // 会变成字符串 "null"，结果页上「无回答」就会显示成 null（issue #10）。
+            user_answer: rec.user_answer === null || rec.user_answer === undefined
+              ? null : String(rec.user_answer).slice(0, 200),
             is_correct: rec.is_correct ? 1 : 0,
             recording_path: oldKey ? pathOfKey(newId, seq) : null,
           }));
