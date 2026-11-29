@@ -46,10 +46,9 @@ sudo -u englishapp git clone https://github.com/your-org/oral-English-practice-p
 # 创建虚拟环境
 sudo -u englishapp python3 -m venv /opt/english-practice/venv
 
-# 安装依赖
+# 安装依赖（固定版本，gunicorn 也在里面，不用另外装）
 sudo -u englishapp /opt/english-practice/venv/bin/pip install --upgrade pip
 sudo -u englishapp /opt/english-practice/venv/bin/pip install -r /opt/english-practice/app/requirements.txt
-sudo -u englishapp /opt/english-practice/venv/bin/pip install gunicorn
 ```
 
 ### 2.3 配置环境变量
@@ -369,11 +368,33 @@ ep scripts/manage_invite.py users pku2026
 
 # 码泄露了：立刻失效，记录留着
 ep scripts/manage_invite.py revoke pku2026
+
+# 吊销错了：恢复启用（次数和使用记录都保持原样）
+ep scripts/manage_invite.py restore pku2026
+
+# 彻底删掉（连带使用记录，要输入 PURGE；脚本里加 --yes）
+ep scripts/manage_invite.py purge pku2026
 ```
 
 发码 / 换码 / 吊销都不用重启服务；只有改 `REGISTER_MODE` 要重启。
 
-### 5.5 清理测试数据
+### 5.5 清理孤儿录音
+
+练习中途关掉页面就上传了录音、但成绩没提交的那些文件，`practice_records` 里没有记录，
+以后不会被访问到。先看报告，确认后再删：
+
+```bash
+# 只报告：多少可清理、多少太新保留（默认 7 天内的不删，可能还没交卷）
+ep scripts/cleanup_recordings.py
+
+# 确认后真删
+ep scripts/cleanup_recordings.py --days 7 --delete
+```
+
+每个账号上传录音有配额（`RECORDING_MAX_FILES` / `RECORDING_MAX_MB`，见 env 模板），
+学生撞到 429 时让他清理旧练习；老师侧的清理就是这个脚本。
+
+### 5.6 清理测试数据
 
 仓库里**暂时没有**批量清理测试号和删除单个账号的脚本（这里以前引用的
 `scripts/cleanup_testdata.py`、`scripts/del_user.sh` 并不在仓库里）。

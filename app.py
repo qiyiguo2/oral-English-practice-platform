@@ -1,6 +1,6 @@
 import os
 import json
-import re
+import math
 import uuid
 from urllib.parse import urlsplit
 from functools import wraps
@@ -19,7 +19,7 @@ from flask import (
     session,
     url_for,
 )
-from services import auth, grading, practice, registration
+from services import auth, grading, practice, recordings as recording_files, registration
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -47,7 +47,7 @@ app.config["MAX_CONTENT_LENGTH"] = int(config.MAX_UPLOAD_MB * 1024 * 1024)
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = config.SESSION_COOKIE_SECURE
 
-RECORDING_EXTENSIONS = {"webm", "ogg", "wav", "mp4", "m4a", "mp3", "mpeg"}
+RECORDING_EXTENSIONS = recording_files.EXTENSIONS
 
 # 近似音两种题型走各自的出题函数，回包结构完全一样
 VOWEL_BUILDERS = {
@@ -55,8 +55,7 @@ VOWEL_BUILDERS = {
     "sentence": practice.build_sentence_questions,
 }
 
-# 录音文件名一律由后端生成：u<用户 id>_<12 位十六进制>.<扩展名>
-RECORDING_NAME_RE = re.compile(r"^u(\d+)_[0-9a-f]{12}\.[A-Za-z0-9]{1,8}$")
+# 录音文件名规则在 services/recordings.py：清理孤儿录音的脚本要用同一份，见该文件注释。
 
 
 # ---------------------------------------------------------------- 工具
@@ -86,9 +85,7 @@ def recording_prefix():
 
 def recording_owner(filename):
     """从文件名里取出后端当初登记的归属 id；文件名不合规则返回 None。"""
-    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
-    match = RECORDING_NAME_RE.match(name)
-    return int(match.group(1)) if match else None
+    return recording_files.owner(filename)
 
 
 def own_recording_path(rel_path, user_id):
@@ -118,9 +115,14 @@ def as_count(value, fallback):
     if value is None:
         raise ValueError("题目数量不能是 null")
     try:
-        number = int(float(value))
+        number = float(value)
     except (TypeError, ValueError):
         raise ValueError("题目数量必须是数字")
+    if not math.isfinite(number):
+        # JSON 里的 1e999 会被解析成 inf，int(inf) 抛的是 OverflowError —— 以前漏接，
+        # 一个 {"count": 1e999} 就能把出题接口打成 500（issue #11）。
+        raise ValueError("题目数量超出范围")
+    number = int(number)
     if number < 1:
         raise ValueError("题目数量至少为 1")
     return min(number, config.MAX_QUESTION_COUNT)
@@ -270,7 +272,26 @@ def audio_url(rel_path):
 
 
 def json_body():
-    return request.get_json(silent=True) or {}
+    """请求体解析成 dict：空 body 当 {}，不是 JSON 对象（数组、字符串、数字）一律 400。
+
+    以前这里 `or {}` 只挡住了 None；请求体是 JSON 数组时返回的就是 list，
+    下一行 data.get(...) 直接 AttributeError —— 一个 curl 就能打出的 500（issue #11）。
+    """
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise BadRequest("请求体必须是 JSON 对象")
+    return data
+
+
+class BadRequest(ValueError):
+    """接口入参不合法，由下面的 errorhandler 统一转成 400 JSON。"""
+
+
+@app.errorhandler(BadRequest)
+def bad_request(exc):
+    return jsonify({"error": str(exc)}), 400
 
 
 # ---------------------------------------------------------------- 错误页
@@ -797,7 +818,7 @@ def _owned_open_session(session_id):
     """当前用户名下、还没交卷的会话；找不到返回 None。"""
     try:
         sid = int(session_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return get_db().execute(
         "SELECT id, practice_type, finished, questions_json FROM practice_sessions "
@@ -883,7 +904,7 @@ def api_vowel_answer():
     data = json_body()
     try:
         seq = int(data.get("seq"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "题号不是数字"}), 400
     row, question = _issued_question(data.get("session_id"), seq)
     if not row:
@@ -927,7 +948,10 @@ def api_finish_session():
     if is_local():
         return local_mode_refuse("practice_finish")
     data = json_body()
-    session_id = data.get("session_id")
+    try:
+        session_id = int(data.get("session_id"))
+    except (TypeError, ValueError, OverflowError):
+        return jsonify({"error": "session_id 必须是整数"}), 400
     records = data.get("records")
     uid = current_user()["id"]
 
@@ -958,7 +982,7 @@ def api_finish_session():
             return jsonify({"error": f"第 {index} 条记录格式不正确"}), 400
         try:
             seq = int(rec.get("seq", index))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return jsonify({"error": f"第 {index} 条记录的题号不是数字"}), 400
         if seq not in issued:
             return jsonify({"error": f"第 {index} 条记录的题号 {seq} 不在这场练习里"}), 400
@@ -1043,9 +1067,21 @@ def api_upload_recording():
     if ext not in RECORDING_EXTENSIONS:
         ext = "webm"
 
+    # 按账号的磁盘配额（issue #11）：练习中途就落盘，未交卷的录音也占空间，
+    # 不设上限的长期结果是一个人能把整块盘写满。
+    uid = current_user()["id"]
+    used_files, used_bytes = recording_files.usage(recording_dir(), uid)
+    if used_files >= config.RECORDING_MAX_FILES:
+        return jsonify({"error": f"这个账号的录音已经存满（上限 {config.RECORDING_MAX_FILES} 条）。"
+                                 "请删掉不需要的旧练习，或联系任课老师清理"}), 429
+    max_bytes = int(config.RECORDING_MAX_MB * 1024 * 1024)
+    if used_bytes + max(0, request.content_length or 0) > max_bytes:
+        return jsonify({"error": f"这个账号的录音已占满 {config.RECORDING_MAX_MB:g} MB 配额。"
+                                 "请删掉不需要的旧练习，或联系任课老师清理"}), 429
+
     rel_dir = recording_prefix()
     os.makedirs(recording_dir(), exist_ok=True)
-    name = f"u{current_user()['id']}_{uuid.uuid4().hex[:12]}.{ext}"
+    name = f"u{uid}_{uuid.uuid4().hex[:12]}.{ext}"
     file.save(os.path.join(recording_dir(), name))
     return jsonify({"path": f"{rel_dir}/{name}", "url": url_for("recordings", filename=name)})
 
@@ -1088,6 +1124,32 @@ def api_me():
         "nickname": user["nickname"],
         "settings": settings_payload(user),
     })
+
+
+@app.post("/api/invite/check")
+def api_invite_check():
+    """注册页的即时校验：这个码现在还能不能用。
+
+    公开接口（注册页本来就没有登录态）；只回「可用 / 不可用 + 一句给人看的话」，
+    不告诉是「不存在」还是「被吊销」—— 和注册时的口径一致，也不给猜码的人
+    额外信息。码的熵（默认约 59 bit）才是挡爆破的东西，不靠这里限流。
+    """
+    data = json_body()
+    code = data.get("code")
+    if not isinstance(code, str):
+        return jsonify({"error": "code 必须是字符串"}), 400
+    current = registration.mode()
+    if current == "closed":
+        return jsonify({"ok": False, "mode": current, "message": registration.CLOSED_HINT})
+    if current == "open":
+        return jsonify({"ok": True, "mode": current, "message": "当前不需要邀请码"})
+    if not code.strip():
+        return jsonify({"ok": False, "mode": current, "message": "请输入邀请码"})
+    try:
+        registration.check(code)
+    except registration.RegistrationError as exc:
+        return jsonify({"ok": False, "mode": current, "message": str(exc)})
+    return jsonify({"ok": True, "mode": current, "message": "邀请码可用"})
 
 
 if __name__ == "__main__":

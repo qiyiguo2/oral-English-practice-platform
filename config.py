@@ -80,6 +80,11 @@ HASH_QUEUE_TIMEOUT = float(os.environ.get("HASH_QUEUE_TIMEOUT", "20"))
 # 应用自己不限 —— 换台前面没有 nginx 的机器就是裸奔。
 MAX_UPLOAD_MB = float(os.environ.get("MAX_UPLOAD_MB", "20"))
 
+# 每个账号的录音配额：条数和总字节。练习中途就会落盘，不设上限长期会把磁盘写满；
+# 超过任一条，/api/recording 回 429。孤儿文件用 scripts/cleanup_recordings.py 清理。
+RECORDING_MAX_FILES = int(os.environ.get("RECORDING_MAX_FILES", "2000"))
+RECORDING_MAX_MB = float(os.environ.get("RECORDING_MAX_MB", "200"))
+
 # 登录 cookie 是否只走 https。生产在 nginx 后面全站 https（80 端口只做 301），必须开：
 # 不开的话学生第一次手敲 http:// 时，浏览器会先把 cookie 明文发出去再被跳转。
 # 默认关是为了开发：用 http://192.168.x.x:5000 调试时，带 Secure 的 cookie
