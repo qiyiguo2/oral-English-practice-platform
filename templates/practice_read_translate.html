@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block body_attrs %}data-practice-type="read-translate"{% endblock %}
+{% block body_attrs %}data-practice-type="read-translate" data-session-id="{{ homework_session or '' }}"{% endblock %}
 {% block title %}看读译 · 英语词汇发音练习平台{% endblock %}
 
 {% block content %}
@@ -8,6 +8,27 @@
   <p class="mb-0 opacity-75">第一轮看词朗读并录音，第二轮看词写中文译文</p>
 </div>
 
+{% if homework %}
+<div class="alert alert-info shadow-sm">
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <i class="bi bi-journal-check fs-4"></i>
+    <div class="me-auto">
+      <strong>作业：{{ homework.title }}</strong>
+      <div class="small">
+        第 {{ homework_attempt }} 次尝试 · 截止 {{ homework.end_date }} ·
+        本次练习的参数由老师固定，学生不能修改
+      </div>
+    </div>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('student_homework') }}">返回作业列表</a>
+  </div>
+  <div class="d-flex flex-wrap gap-2 mt-2">
+    {% for label, value in homework.param_list %}
+    <span class="badge text-bg-light border">{{ label }}：{{ value }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 <div class="card shadow-sm" id="setup">
   <div class="card-body">
     <h6 class="mb-3"><i class="bi bi-gear me-2"></i>练习设置</h6>
@@ -15,35 +36,39 @@
       <div class="col-md-3">
         <label class="form-label" for="count">题目数量</label>
         <input type="number" class="form-control" id="count" min="1" max="100" inputmode="numeric"
-               value="{{ defaults.count }}">
+               value="{{ defaults.count }}" {% if homework %}disabled{% endif %}>
       </div>
       <div class="col-md-3">
         <label class="form-label" for="round1_seconds">第一轮 · 看词并朗读（秒）</label>
         <input type="number" class="form-control" id="round1_seconds"
                min="{{ rhythm.round1.min }}" max="{{ rhythm.round1.max }}" step="0.1"
-               inputmode="decimal" value="{{ rhythm.round1.value }}">
+               inputmode="decimal" value="{{ rhythm.round1.value }}" {% if homework %}disabled{% endif %}>
       </div>
       <div class="col-md-3">
         <label class="form-label" for="round2_seconds">第二轮 · 看词写译文（秒）</label>
         <input type="number" class="form-control" id="round2_seconds"
                min="{{ rhythm.round2.min }}" max="{{ rhythm.round2.max }}" step="0.5"
-               inputmode="decimal" value="{{ rhythm.round2.value }}">
+               inputmode="decimal" value="{{ rhythm.round2.value }}" {% if homework %}disabled{% endif %}>
       </div>
       <div class="col-md-3">
         <label class="form-label" for="round_gap">题目之间的停顿（秒）</label>
         <input type="number" class="form-control" id="round_gap"
                min="{{ rhythm.gap.min }}" max="{{ rhythm.gap.max }}" step="0.05"
-               inputmode="decimal" value="{{ rhythm.gap.value }}">
+               inputmode="decimal" value="{{ rhythm.gap.value }}" {% if homework %}disabled{% endif %}>
       </div>
     </div>
     <div class="alert alert-secondary py-2 mt-3 mb-0 small">
       <i class="bi bi-info-circle me-1"></i>
+      {% if homework %}
+      作业的题量与三段时长已经由老师固定，输入框不能修改。开始后会请求麦克风权限，请选「允许」。
+      {% else %}
       第一轮每个单词展示上面填的秒数并录音，第二轮展示它作答。三段时长都能在这里改，
       填出格的值会被夹回上下限。开始后会请求麦克风权限，请选「允许」。
+      {% endif %}
       <span class="d-block mt-1">手机上第二轮点一下输入框就能打中文，键盘挡住题目时页面会自动挪上去。</span>
     </div>
     <button class="btn btn-success w-100 py-2 mt-3" id="btn-start">
-      <i class="bi bi-play-fill me-2"></i>开始练习
+      <i class="bi bi-play-fill me-2"></i>{% if homework %}开始第 {{ homework_attempt }} 次尝试{% else %}开始练习{% endif %}
     </button>
   </div>
 </div>

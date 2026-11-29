@@ -25,7 +25,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from db import connect as connect_db, resolve_db_path, resolve_recording_dir  # noqa: E402
-from services import classes, registration  # noqa: E402  班级/邀请码表的 DDL 只留一份，见下面 SCHEMA
+from services import classes, homework, registration  # noqa: E402  班级/作业/邀请码表的 DDL 只留一份，见下面 SCHEMA
 
 # 库路径和 pragma 都从 db.py 拿，不要再在这里写死第二份 ——
 # 以前两边各写一份 BASE_DIR/data/app.db，结果 config.DATABASE_PATH 形同虚设，
@@ -119,6 +119,9 @@ CREATE TABLE IF NOT EXISTS practice_sessions (
     wrong_count   INTEGER NOT NULL DEFAULT 0,
     finished      INTEGER NOT NULL DEFAULT 0,
     questions_json TEXT,                -- 出题时登记的题目与标准答案，交卷时据此在后端判分
+    -- 作业尝试（issue #16）：普通练习为 NULL；作业会话指向 homework.id，
+    -- 交卷后按 homework_id 聚合计次与成绩。老库靠 migrate_sessions_homework_column 补列。
+    homework_id   INTEGER REFERENCES homework(id),
     created_at    TIMESTAMP DEFAULT (datetime('now','localtime'))
 );
 
@@ -150,8 +153,13 @@ CREATE TABLE IF NOT EXISTS practice_records (
 SCHEMA += "\n".join(registration.TABLE_DDL)
 # 班级与成员表（issue #17）。classes 引用 invite_codes，放在邀请码表之后建。
 SCHEMA += "\n".join(classes.TABLE_DDL)
+# 作业与「作业发给哪些班」（issue #16）。practice_sessions.homework_id 引用 homework，
+# 但 SQLite 不要求被引用的表先建，所以这里追加在 SCHEMA 末尾也不影响建库。
+SCHEMA += "\n".join(homework.TABLE_DDL)
 
 DROP = """
+DROP TABLE IF EXISTS homework_classes;
+DROP TABLE IF EXISTS homework;
 DROP TABLE IF EXISTS class_members;
 DROP TABLE IF EXISTS classes;
 DROP TABLE IF EXISTS invite_uses;
@@ -851,6 +859,18 @@ def migrate_sessions_questions_column(conn):
         print("已为 practice_sessions 表补上 questions_json 列")
 
 
+def migrate_sessions_homework_column(conn):
+    """给老库的 practice_sessions 补上 homework_id（作业尝试标记，issue #16）。
+
+    新库在 SCHEMA 里已经有这一列；老库只有 CREATE TABLE IF NOT EXISTS 挡着，
+    不会补列。补列后历史会话都是 NULL（普通练习），不影响它们的结果页与统计。
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(practice_sessions)")}
+    if "homework_id" not in columns:
+        conn.execute("ALTER TABLE practice_sessions ADD COLUMN homework_id INTEGER REFERENCES homework(id)")
+        print("已为 practice_sessions 表补上 homework_id 列")
+
+
 def backup_before_reset(conn):
     """--reset 之前把库和录音目录都留一份，返回 (库备份路径, 录音挪到的路径)，没有的项为 None。
 
@@ -919,6 +939,8 @@ def init_db(reset=False):
     migrate_users_admin_column(conn)
     # 后端判分要的出题快照列，同样只能靠 ALTER 给老库补上
     migrate_sessions_questions_column(conn)
+    # 作业尝试标记（issue #16）：homework 表已在上面 SCHEMA 里建好，再补这一列
+    migrate_sessions_homework_column(conn)
 
     words = seed_words(conn)
     scan_vowel_audio(conn)

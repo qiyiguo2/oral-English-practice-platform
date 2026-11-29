@@ -81,6 +81,8 @@ services/auth.py      注册、登录、改密码、设置
 services/registration.py
                       注册闸门：邀请码的校验 / 占用 / 吊销，码存在数据库里不在配置里
 services/classes.py   班级与成员：建班发码、学生加入、名单成绩、删班（issue #17）
+services/homework.py  作业布置与完成：固定参数、多班发放、尝试次数、统计口径、Excel 数据（issue #16）
+services/xlsx.py      最小化的 XLSX 生成器（标准库 zipfile + OOXML，不加第三方依赖）
 services/practice.py  抽题（近似音对立对随机、乱序选项、单词每题随机抽男声/女声）
 services/audio_admin.py
                       管理员音频管理：新建/删除近似音组、上传/删除单词与句子音频、
@@ -91,6 +93,8 @@ scripts/manage_invite.py
 scripts/manage_admin.py
                       授予 / 收回管理员（老师）权限，列出现有管理员；第一次跑顺手补 is_admin 列
 scripts/admin.js      管理员页面的上传、删除、试听与「仍然上传」确认
+scripts/admin-homework.js
+                      布置作业表单：按练习类型切参数区、无上限开关、确认计算方法的对话框
 scripts/classes.js    班级页的复制邀请码（Clipboard API + execCommand 兜底）
 scripts/import_audio_package.py
                       把教材配套录音（3B 单词对立对 / 4A 句子对立词 / 3A 单词朗读）
@@ -123,8 +127,9 @@ templates/result_local.html
                       本地模式的结果页空壳：内容由 local-result.js 现取现画，后端不查库
 templates/local_data.html
                       本地模式的「我的数据」页，同样只是个壳
-templates/admin/      管理员页面：控制台、近似音组、词库
+templates/admin/      管理员页面：控制台、近似音组、词库、班级、作业布置与统计
 templates/classes/    班级页面：老师建班/名单/学生主页，学生加入/我的班级
+templates/homework/   学生作业页：未完成 / 已完成但可继续尝试 / 已完成且不可继续尝试
 templates/mode_notice.html
                       本地模式下有人访问 /login /register 时给的解释页
 static/css/style.css  自定义样式
@@ -237,8 +242,8 @@ python scripts/manage_admin.py revoke teacher     # 收回；不允许把最后�
 管理页按 issue #15 的验收点做：
 
 - **首页**（`/admin`）：检索框同时搜近似音单词、近似音整句和词库；新建近似音组；删除整组；
-  词库统计与入口；顶部有「建议在电脑上使用」提示。班级管理已经接上（见下一节），
-  作业布置入口仍是 issue #16 的占位页。
+  词库统计与入口；顶部有「建议在电脑上使用」提示。班级管理（见下一节）与作业布置
+  （见「作业布置」一节）都已接上。
 - **近似音组页**（`/admin/vowel/<group_key>`）：单词音频按「题号 × 选项」列出男女声，可试听、
   上传、删除；句子音频单独一张表，上传时同时填整句文本。组分两种目录：
   `static/audio/vowel/<group_key>/` 与 `static/audio/sentence/<group_key>/`。
@@ -273,13 +278,47 @@ python scripts/manage_admin.py revoke teacher     # 收回；不允许把最后�
 `services/classes.py`，人数上限用带条件的 `INSERT` 兜住并发。
 
 成绩口径：平均正确率 = 所有已交卷练习的总正确数 / 总题数，不是各场正确率的简单平均；
-作业总分 = 每次作业的个人平均分之和。作业功能（issue #16）还没落库时，
-`practice_sessions` 里没有 `homework_id` 这一列，作业总分显示 0；#16 加上该列后
-这里会自动开始统计，不需要改班级页。
+作业总分 = 已确认作业的个人成绩之和（按老师确认的方法：全部尝试平均或最高 n 次平均）。
+`practice_sessions.homework_id` 由作业功能写入，班级页自动按作业汇总，不需要改班级页。
 
 删班只删班级和成员关系，同时把邀请码软吊销；学生账号、练习记录和录音都不动。
 老库升级要跑一次 `python scripts/init_db.py` 建出 `classes` / `class_members`
 （幂等，不会清数据）；没跑之前管理页会显示「数据库还没升级」的提示。
+
+## 作业布置（issue #16）
+
+老师在 `/admin/homework/new` 布置作业：作业名称、起止日期（含首尾两天）、练习类型
+（听读写 / 看读译 / 近似音区分）、这道练习的固定参数（题量、两轮时长、题间停顿、
+边播边录开关、近似音组 / 题型 / 每题限时）、最少与最多尝试次数（最多可设为无上限），
+并勾选一个或多个班级。作业定义在 `homework` 表，「发给哪些班」在 `homework_classes`
+表；学生每次开始练习仍写一条 `practice_sessions`，只是多一个 `homework_id`，
+所以「尝试次数」「成绩」「错题与录音」全部沿用原来的练习链路，不另建 attempts 表。
+
+学生侧：首页顶端出现「你有作业待完成」卡片，导航出现「作业」。`/homework` 按
+未完成 → 已完成但可继续尝试 → 已完成且不可继续尝试分组，组内按截止日期从早到晚。
+点「开始第 n 次尝试」时，后端先建好（或接着用）一场会话，再跳到对应练习页并带上
+`session_id`；练习页把题量、时长、近似音组等输入框全部 `disabled`。真正的锁定在
+服务端：`/api/words` 与 `/api/vowel/questions` 发现会话带 `homework_id` 时，
+只认作业里存的参数，前端改输入框或直接 curl 都改不了。达到最少次数即标记完成，
+达到最多次数或过了截止日期后不能再开始；未交卷的会话不计尝试次数，刷新或中途退出
+不会烧掉机会（已经出过题的场次会在再次进入时删掉重开，题号与已锁定的作答不会混在一起）。
+
+老师统计页 `/admin/homework/<id>`：总完成 / 期望、已完成学生的平均分、达标人数；
+每个班的完成数、平均分、达标人数与「查看详细数据」（按座位或成绩排序的名单）；
+未完成学生名单；每名学生可以点进去看全部尝试、每次成绩与逐题结果。
+成绩计算方法有两种：所有尝试的平均分，或分数最高的 n 次尝试的平均分（n 由老师填）；
+只有达到最少尝试次数的学生参与平均分。老师选定方法、n 与达标分数后点「确认」，
+页面会弹「本次作业将会以目前的计算方法参与总成绩计算，是否确认？」，确认后这套口径
+写进 `homework` 表并锁定，之后预览参数不再生效。班级页的「作业总分」= 每次作业的
+个人平均分之和，与这里确认的口径一致。
+
+「导出成绩为 Excel」由 `services/xlsx.py` 用标准库直接拼 OOXML，一个班一个 sheet：
+表头是作业名称、日期与班级，列为座位号、姓名、每次尝试成绩、按当前方法算出的平均分
+（最后一行是全班平均）、是否达标 1/0（最后一行是全班达标人数）。没有装 openpyxl。
+
+老库升级同样只跑一次 `python scripts/init_db.py`：建 `homework` / `homework_classes`，
+并给 `practice_sessions` 补 `homework_id` 列（幂等）。没有升级时，老师与学生页面会显示
+「数据库还没升级」的提示，不会 500。
 
 ## 移动端
 

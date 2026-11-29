@@ -297,14 +297,28 @@ class ClassTestCase(unittest.TestCase):
         self.assertIn("累计作答题数", profile)
 
     def test_homework_total_appears_once_homework_id_exists(self):
-        """#16 给 practice_sessions 加 homework_id 后，班级页自动按「各次作业平均分之和」。"""
+        """#16：作业总分按确认的计算方法算，未确认的作业不参与。"""
         class_id, cls = self.create_class(max_students=10)
         client, user_id = self.register("zhangsan", cls["invite_code"])
         self.assertEqual(self.join(client).status_code, 302)
 
-        # 模拟 #16 的迁移：只加一列，不建作业表
-        self.execute("ALTER TABLE practice_sessions ADD COLUMN homework_id INTEGER")
-        # 作业 1：80 分和 60 分两次尝试，个人平均 70；作业 2：100 分一次
+        # 作业 1：全部尝试平均（80 + 60）/ 2 = 70；作业 2：最高 1 次 = 100
+        self.execute(
+            "INSERT INTO homework(id, title, practice_type, params_json, start_date, end_date, "
+            "min_attempts, score_method, best_n, pass_score, confirmed_at, created_by) "
+            "VALUES(1, '作业一', 'vowel', '{}', '2026-09-01', '2026-09-30', "
+            "1, 'all', NULL, 60, '2026-09-10 12:00:00', 1)")
+        self.execute(
+            "INSERT INTO homework(id, title, practice_type, params_json, start_date, end_date, "
+            "min_attempts, score_method, best_n, pass_score, confirmed_at, created_by) "
+            "VALUES(2, '作业二', 'vowel', '{}', '2026-09-01', '2026-09-30', "
+            "1, 'best', 1, 60, '2026-09-10 12:00:00', 1)")
+        # 作业 3 还没确认计算方法，学生成绩不参与总成绩
+        self.execute(
+            "INSERT INTO homework(id, title, practice_type, params_json, start_date, end_date, "
+            "min_attempts, created_by) "
+            "VALUES(3, '作业三', 'vowel', '{}', '2026-09-01', '2026-09-30', 1, 1)")
+
         self.execute(
             "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
             "wrong_count, finished, homework_id) VALUES(?, 'vowel', 10, 8, 2, 1, 1)", user_id)
@@ -314,7 +328,13 @@ class ClassTestCase(unittest.TestCase):
         self.execute(
             "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
             "wrong_count, finished, homework_id) VALUES(?, 'vowel', 5, 5, 0, 1, 2)", user_id)
-        # 非作业场次不计入
+        self.execute(
+            "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
+            "wrong_count, finished, homework_id) VALUES(?, 'vowel', 5, 2, 3, 1, 2)", user_id)
+        # 未确认作业的尝试、以及非作业场次都不计入
+        self.execute(
+            "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
+            "wrong_count, finished, homework_id) VALUES(?, 'vowel', 5, 5, 0, 1, 3)", user_id)
         self.execute(
             "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
             "wrong_count, finished, homework_id) VALUES(?, 'vowel', 5, 0, 5, 1, NULL)", user_id)

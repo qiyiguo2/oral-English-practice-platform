@@ -1,0 +1,177 @@
+{% extends "admin/layout.html" %}
+{% block title %}{{ hw.title }} · 作业统计{% endblock %}
+
+{% block admin_content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div class="me-auto">
+    <div class="text-muted small mb-1">
+      <a href="{{ url_for('admin_homework') }}" class="text-decoration-none">作业布置</a> /
+      {{ hw.title }}
+    </div>
+    <h2 class="h4 mb-1">{{ hw.title }}</h2>
+    <div class="d-flex flex-wrap gap-2 align-items-center">
+      <span class="badge text-bg-light border">{{ hw.practice_label }}</span>
+      <span class="badge {% if hw.phase == 'active' %}text-bg-success{% elif hw.phase == 'upcoming' %}text-bg-info{% else %}text-bg-secondary{% endif %}">{{ hw.phase_label }}</span>
+      <span class="text-muted small">{{ hw.start_date }} 至 {{ hw.end_date }}</span>
+      <span class="text-muted small">至少 {{ hw.min_attempts }} 次 · 最多 {{ hw.max_label }}</span>
+    </div>
+  </div>
+  <a class="btn btn-outline-success" href="{{ url_for('admin_homework_export', homework_id=hw.id, method=config.method, best_n=config.best_n, pass_score=config.pass_score) }}">
+    <i class="bi bi-file-earmark-excel me-1"></i>导出成绩为 Excel
+  </a>
+</div>
+
+{% if error %}
+<div class="alert alert-danger"><i class="bi bi-exclamation-circle me-1"></i>{{ error }}</div>
+{% endif %}
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h3 class="h6 mb-2"><i class="bi bi-sliders me-1"></i>作业参数</h3>
+    <div class="row g-2">
+      {% for label, value in hw.param_list %}
+      <div class="col-6 col-md-3 col-xl-2">
+        <div class="border rounded px-2 py-2 h-100">
+          <div class="text-muted small">{{ label }}</div>
+          <div class="fw-semibold">{{ value }}</div>
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-md-4">
+    <div class="stat-box">
+      <div class="value">{{ stats.overall.completed }} / {{ stats.overall.expected }}</div>
+      <div class="label">实际完成 / 期望完成</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="stat-box">
+      <div class="value">{% if stats.overall.average is not none %}{{ '%.1f'|format(stats.overall.average) }}{% else %}—{% endif %}</div>
+      <div class="label">已完成学生的平均分</div>
+    </div>
+  </div>
+  <div class="col-md-4">
+    <div class="stat-box">
+      <div class="value">{{ stats.overall.pass_count }} / {{ stats.overall.completed }}</div>
+      <div class="label">达标人数 / 已完成人数</div>
+    </div>
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-body">
+    <h3 class="h6 mb-3"><i class="bi bi-calculator me-1"></i>成绩计算方式</h3>
+    {% if config.locked %}
+    <div class="alert alert-success mb-2">
+      <i class="bi bi-lock-fill me-1"></i>已确认并锁定：
+      <strong>{{ config.method_label }}</strong>，达标分数 <strong>{{ '%g'|format(config.pass_score) }}</strong>。
+      {% if hw.confirmed_at %}<span class="text-muted small">确认时间 {{ hw.confirmed_at }}</span>{% endif %}
+    </div>
+    <div class="text-muted small">计算方法已参与总成绩，不能再修改；上面的平均分与达标人数都按这套口径计算。</div>
+    {% else %}
+    <form class="row g-3 align-items-end" method="get" action="{{ url_for('admin_homework_stats', homework_id=hw.id) }}" id="stats-preview">
+      <div class="col-md-5">
+        <label class="form-label d-block">计算方法</label>
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="method" id="method_all" value="all"
+                 {% if config.method == 'all' %}checked{% endif %}>
+          <label class="form-check-label" for="method_all">所有尝试的平均分</label>
+        </div>
+        <div class="form-check form-check-inline">
+          <input class="form-check-input" type="radio" name="method" id="method_best" value="best"
+                 {% if config.method == 'best' %}checked{% endif %}>
+          <label class="form-check-label" for="method_best">最高 n 次的平均分</label>
+        </div>
+      </div>
+      <div class="col-md-2" id="best-n-box">
+        <label class="form-label" for="best_n">n（最高几次）</label>
+        <input type="number" class="form-control" id="best_n" name="best_n" min="1" max="100"
+               value="{{ config.best_n }}" inputmode="numeric">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label" for="pass_score">达标分数</label>
+        <input type="number" class="form-control" id="pass_score" name="pass_score" min="0" max="100"
+               step="0.1" value="{{ '%g'|format(config.pass_score) }}" inputmode="decimal">
+      </div>
+      <div class="col-md-3">
+        <button class="btn btn-outline-primary" type="submit">预览计算结果</button>
+      </div>
+    </form>
+    <hr>
+    <form method="post" action="{{ url_for('admin_homework_confirm', homework_id=hw.id) }}"
+          id="stats-confirm" class="d-flex flex-wrap align-items-center gap-2">
+      <input type="hidden" name="method" value="{{ config.method }}">
+      <input type="hidden" name="best_n" value="{{ config.best_n }}">
+      <input type="hidden" name="pass_score" value="{{ '%g'|format(config.pass_score) }}">
+      <button class="btn btn-success" type="submit">
+        <i class="bi bi-check2-circle me-1"></i>确认这套计算方法
+      </button>
+      <span class="text-muted small">点击后会把当前计算方法固定下来，并参与班级总成绩计算。</span>
+    </form>
+    {% endif %}
+  </div>
+</div>
+
+<div class="card shadow-sm mb-3">
+  <div class="card-header fw-semibold"><i class="bi bi-people me-1"></i>各个班级</div>
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead class="table-light">
+        <tr>
+          <th>班级</th><th class="text-center">实际完成 / 期望</th>
+          <th class="text-center">平均分</th><th class="text-center">达标人数</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for cls in stats.classes %}
+        <tr>
+          <td class="fw-semibold">{{ cls.name }}</td>
+          <td class="text-center">{{ cls.completed }} / {{ cls.expected }}</td>
+          <td class="text-center">{% if cls.average is not none %}{{ '%.1f'|format(cls.average) }}{% else %}—{% endif %}</td>
+          <td class="text-center">{{ cls.pass_count }} / {{ cls.completed }}</td>
+          <td class="text-end">
+            <a class="btn btn-sm btn-outline-primary"
+               href="{{ url_for('admin_homework_class', homework_id=hw.id, class_id=cls.id, method=config.method, best_n=config.best_n, pass_score=config.pass_score) }}">查看详细数据</a>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="text-muted text-center py-4">这次作业的班级已经被删除，没有可统计的学生。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="card-header fw-semibold"><i class="bi bi-exclamation-circle me-1"></i>还没完成的学生（{{ stats.incomplete|length }}）</div>
+  <div class="table-responsive">
+    <table class="table table-sm align-middle mb-0">
+      <thead class="table-light">
+        <tr><th>班级</th><th>座位</th><th>姓名</th><th>已尝试</th><th>状态</th></tr>
+      </thead>
+      <tbody>
+      {% for member in stats.incomplete %}
+        <tr>
+          <td>{{ member.class_name }}</td>
+          <td>{{ member.seat_no }}</td>
+          <td>{{ member.full_name }}</td>
+          <td>{{ member.attempt_count }} / {{ hw.min_attempts }} 次</td>
+          <td><span class="badge text-bg-warning">{{ member.status_label }}</span></td>
+        </tr>
+      {% else %}
+        <tr><td colspan="5" class="text-success text-center py-3">所有学生都完成了作业。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('scripts_js', filename='admin-homework.js') }}"></script>
+{% endblock %}

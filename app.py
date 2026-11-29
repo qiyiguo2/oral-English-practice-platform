@@ -1,4 +1,5 @@
 import datetime
+import io
 import os
 import json
 import re
@@ -17,11 +18,12 @@ from flask import (
     redirect,
     render_template,
     request,
+    send_file,
     send_from_directory,
     session,
     url_for,
 )
-from services import auth, audio_admin, classes, grading, practice, registration
+from services import auth, audio_admin, classes, grading, homework, practice, registration
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -184,6 +186,66 @@ def practice_profile():
     if is_local():
         return local_profile()
     return current_user()
+
+
+def homework_practice_context(expected_type):
+    """练习页 URL 上带 session_id 时，判断这场是不是一份作业的尝试。
+
+    返回 None 表示普通的自由练习；返回 dict 时模板会把练习设置锁成老师定的那套。
+    会话已经出过题又刷新了页面时返回一个 redirect（指向重新开的那场），调用方直接返回它。
+    session_id 不是当前用户名下未交卷的会话时直接 404：学生不能凭一个 ID
+    打开别人的作业尝试，也不能把普通会话硬套成作业。
+    """
+    if is_local():
+        return None
+    raw = request.args.get("session_id")
+    if not raw:
+        return None
+    try:
+        session_id = int(raw)
+    except (TypeError, ValueError):
+        abort(404)
+    user = current_user()
+    if not user:
+        abort(404)
+    row = get_db().execute(
+        "SELECT * FROM practice_sessions WHERE id = ? AND user_id = ? AND finished = 0",
+        (session_id, user["id"]),
+    ).fetchone()
+    if not row or not row["homework_id"] or row["practice_type"] != expected_type:
+        abort(404)
+    hw = homework.get_homework(get_db(), row["homework_id"])
+    if not hw:
+        abort(404)
+    if row["questions_json"] is not None:
+        # 这份尝试已经出过题、学生刷新了页面：题目的前端状态恢复不了，
+        # 又不能让同一场会话再出一次题（会与已锁定的逐题作答混在一起）。
+        # 删掉重开一场——它还没交卷，不算一次尝试——再跳到新 session_id。
+        try:
+            started = homework.start_attempt(get_db(), hw, user["id"])
+        except homework.HomeworkError as exc:
+            return redirect(url_for("student_homework", error=str(exc)))
+        return redirect(url_for(request.endpoint, session_id=started["session_id"]))
+    finished = get_db().execute(
+        "SELECT COUNT(*) AS c FROM practice_sessions "
+        "WHERE homework_id = ? AND user_id = ? AND finished = 1",
+        (row["homework_id"], user["id"]),
+    ).fetchone()["c"]
+    return {
+        "homework": hw,
+        "homework_params": hw["params"],
+        "homework_session": session_id,
+        "homework_attempt": finished + 1,
+    }
+
+
+def homework_rhythm(params, user):
+    """把作业里锁定的毫秒参数套到练习页的三个时长输入框上。"""
+    rhythm = rhythm_defaults(user)
+    for key, param in (("round1", "round1_ms"), ("round2", "round2_ms"), ("gap", "round_gap_ms")):
+        if params.get(param) is not None:
+            rhythm[key]["value"] = _fmt_seconds(float(params[param]) / 1000)
+    return rhythm
 
 
 @app.context_processor
@@ -429,7 +491,16 @@ def recordings(filename):
 def index():
     groups = practice.list_vowel_groups()
     word_count = get_db().execute("SELECT COUNT(*) AS c FROM words").fetchone()["c"]
-    return render_template("index.html", vowel_groups=groups, word_count=word_count)
+    pending_homework = 0
+    user = current_user()
+    if user and not user.get("is_admin") and not is_local():
+        try:
+            pending_homework = homework.pending_count(get_db(), user["id"])
+        except sqlite3.OperationalError:
+            # 老库还没跑 scripts/init_db.py：首页不能因为作业表不存在就整页 500
+            pending_homework = 0
+    return render_template("index.html", vowel_groups=groups, word_count=word_count,
+                           pending_homework=pending_homework)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -520,15 +591,20 @@ def practice_page():
 @app.route("/practice/vowel")
 @login_required
 def practice_vowel():
+    hw_ctx = homework_practice_context("vowel")
+    if hw_ctx is not None and not isinstance(hw_ctx, dict):
+        return hw_ctx
+    params = hw_ctx["homework_params"] if hw_ctx else None
     return render_template(
         "practice_vowel.html",
         vowel_groups=practice.list_vowel_groups(),
         modes=practice.VOWEL_MODES,
         defaults={
-            "count": practice_profile()["default_count"],
-            "time_limit": practice_profile()["time_limit"],
+            "count": params["count"] if params else practice_profile()["default_count"],
+            "time_limit": params["time_limit"] if params else practice_profile()["time_limit"],
             # 没有 voice：近似音每题随机抽男声/女声，账号里的旧设置不再参与出题
         },
+        **(hw_ctx or {}),
     )
 
 
@@ -605,10 +681,15 @@ def humanize_params(params):
 @login_required
 def practice_read_translate():
     user = practice_profile()
+    hw_ctx = homework_practice_context("read-translate")
+    if hw_ctx is not None and not isinstance(hw_ctx, dict):
+        return hw_ctx
+    params = hw_ctx["homework_params"] if hw_ctx else None
     return render_template(
         "practice_read_translate.html",
-        defaults={"count": user["default_count"]},
-        rhythm=rhythm_defaults(user),
+        defaults={"count": params["count"] if params else user["default_count"]},
+        rhythm=homework_rhythm(params, user) if params else rhythm_defaults(user),
+        **(hw_ctx or {}),
     )
 
 
@@ -616,11 +697,16 @@ def practice_read_translate():
 @login_required
 def practice_listen_spell():
     user = practice_profile()
+    hw_ctx = homework_practice_context("listen-spell")
+    if hw_ctx is not None and not isinstance(hw_ctx, dict):
+        return hw_ctx
+    params = hw_ctx["homework_params"] if hw_ctx else None
     return render_template(
         "practice_listen_spell.html",
-        defaults={"count": user["default_count"]},
-        rhythm=rhythm_defaults(user),
-        overlap=overlap_default(user),
+        defaults={"count": params["count"] if params else user["default_count"]},
+        rhythm=homework_rhythm(params, user) if params else rhythm_defaults(user),
+        overlap=bool(params.get("overlap_record")) if params else overlap_default(user),
+        **(hw_ctx or {}),
     )
 
 
@@ -1057,17 +1143,209 @@ def my_class():
 @app.get("/admin/homework")
 @admin_required
 def admin_homework():
+    try:
+        rows = homework.list_for_teacher(get_db(), current_user()["id"])
+        schema_missing = False
+    except sqlite3.OperationalError:
+        rows, schema_missing = [], True
     return render_template(
-        "admin/placeholder.html",
-        section="作业布置",
-        issue="issue #16",
-        planned=[
-            "新建作业：名称、起止日期、固定练习类型与参数、尝试次数上下限",
-            "学生首页「你有作业待完成」与按截止日期排序的作业列表",
-            "老师侧完成人数、平均分、达标人数、逐人逐次作答与 Excel 导出",
-        ],
-        **admin_context(),
+        "admin/homework_list.html",
+        homework_rows=rows,
+        schema_missing=schema_missing,
+        **admin_context(active="homework"),
     )
+
+
+def _homework_form_context(db, form=None, error=None):
+    try:
+        class_rows = classes.list_classes(db)
+        schema_missing = False
+    except sqlite3.OperationalError:
+        class_rows, schema_missing = [], True
+    user = current_user()
+    return {
+        "class_rows": class_rows,
+        "schema_missing": schema_missing,
+        "vowel_groups": practice.list_vowel_groups(),
+        "practice_labels": homework.PRACTICE_LABELS,
+        "rhythm": rhythm_defaults(user),
+        "vowel_bounds": homework.VOWEL_TIME_LIMIT,
+        "form": form or {},
+        "error": error,
+        **admin_context(active="homework"),
+    }
+
+
+@app.route("/admin/homework/new", methods=["GET", "POST"])
+@admin_required
+def admin_homework_new():
+    db = get_db()
+    form = {
+        "title": "", "practice_type": "listen-spell",
+        "start_date": datetime.date.today().isoformat(),
+        "end_date": "", "min_attempts": "1", "max_attempts": "3", "unlimited": "",
+        "count": str(config.DEFAULT_QUESTION_COUNT),
+        "round1_seconds": _fmt_seconds(config.ROUND1_SECONDS[2]),
+        "round2_seconds": _fmt_seconds(config.ROUND2_SECONDS[2]),
+        "round_gap": _fmt_seconds(config.ROUND_GAP_SECONDS[2]),
+        "overlap_record": "1", "group_key": "", "mode": "word",
+        "time_limit": _fmt_seconds(config.DEFAULT_TIME_LIMIT),
+        "class_ids": [],
+    }
+    if request.method == "POST":
+        form = {key: (request.form.get(key) or "").strip() for key in form}
+        form["class_ids"] = request.form.getlist("class_ids")
+        max_attempts = None if form["unlimited"] else form["max_attempts"]
+        try:
+            created = homework.create_homework(
+                db,
+                title=form["title"],
+                practice_type=form["practice_type"],
+                start_date=form["start_date"],
+                end_date=form["end_date"],
+                min_attempts=form["min_attempts"],
+                max_attempts=max_attempts,
+                class_ids=form["class_ids"],
+                settings=form,
+                created_by=current_user()["id"],
+            )
+        except homework.HomeworkError as exc:
+            return render_template("admin/homework_form.html",
+                                   **{**_homework_form_context(db, form, str(exc)),
+                                      "status": exc.status}), exc.status
+        return redirect(url_for("admin_homework_stats", homework_id=created["id"]))
+    return render_template("admin/homework_form.html", **_homework_form_context(db, form))
+
+
+@app.get("/admin/homework/<int:homework_id>")
+@admin_required
+def admin_homework_stats(homework_id):
+    db = get_db()
+    try:
+        hw = homework.get_for_teacher(db, homework_id, current_user()["id"])
+        config_row = homework.resolve_config(hw, request.args)
+        stats = homework.build_stats(db, hw, config_row)
+    except homework.HomeworkError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_homework"))
+    return render_template(
+        "admin/homework_stats.html",
+        hw=hw, stats=stats, config=config_row,
+        error=(request.args.get("error") or "").strip() or None,
+        **admin_context(active="homework"),
+    )
+
+
+@app.post("/admin/homework/<int:homework_id>/confirm")
+@admin_required
+def admin_homework_confirm(homework_id):
+    try:
+        homework.confirm_config(get_db(), homework_id, current_user()["id"], request.form)
+    except homework.HomeworkError as exc:
+        return redirect(url_for("admin_homework_stats", homework_id=homework_id,
+                                error=str(exc)))
+    return redirect(url_for("admin_homework_stats", homework_id=homework_id))
+
+
+@app.get("/admin/homework/<int:homework_id>/export.xlsx")
+@admin_required
+def admin_homework_export(homework_id):
+    db = get_db()
+    try:
+        hw = homework.get_for_teacher(db, homework_id, current_user()["id"])
+        config_row = homework.resolve_config(hw, request.args)
+        payload = homework.build_export(db, hw, config_row)
+    except homework.HomeworkError as exc:
+        abort(exc.status)
+    filename = re.sub(r"[\\/:*?\"<>|]+", "_", hw["title"]) or "作业成绩"
+    return send_file(
+        io.BytesIO(payload),
+        mimetype="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        as_attachment=True,
+        download_name="%s-成绩.xlsx" % filename,
+    )
+
+
+@app.get("/admin/homework/<int:homework_id>/classes/<int:class_id>")
+@admin_required
+def admin_homework_class(homework_id, class_id):
+    db = get_db()
+    try:
+        hw = homework.get_for_teacher(db, homework_id, current_user()["id"])
+        config_row = homework.resolve_config(hw, request.args)
+        stats = homework.build_stats(db, hw, config_row)
+    except homework.HomeworkError as exc:
+        abort(exc.status)
+    cls = next((item for item in stats["classes"] if item["id"] == class_id), None)
+    if not cls:
+        abort(404)
+    sort = request.args.get("sort") or "seat"
+    members = list(cls["members"])
+    if sort == "score":
+        members.sort(key=lambda row: (
+            row["final"] is None, -(row["final"] or 0), row["seat_no"], row["full_name"]))
+    else:
+        members.sort(key=lambda row: (row["seat_no"], row["full_name"]))
+    return render_template(
+        "admin/homework_class.html",
+        hw=hw, cls=cls, members=members, config=config_row, sort=sort,
+        **admin_context(active="homework"),
+    )
+
+
+@app.get("/admin/homework/<int:homework_id>/students/<int:member_id>")
+@admin_required
+def admin_homework_student(homework_id, member_id):
+    db = get_db()
+    try:
+        hw = homework.get_for_teacher(db, homework_id, current_user()["id"])
+        member = homework.student_attempts(db, homework_id, member_id)
+    except homework.HomeworkError as exc:
+        abort(exc.status)
+    return render_template(
+        "admin/homework_student.html", hw=hw, member=member,
+        practice_label=homework.PRACTICE_LABELS.get(hw["practice_type"], hw["practice_type"]),
+        **admin_context(active="homework"),
+    )
+
+
+@app.get("/homework")
+@student_required
+def student_homework():
+    db = get_db()
+    user = current_user()
+    if not classes.membership_for_user(db, user["id"]):
+        return redirect(url_for("join_class"))
+    try:
+        items = homework.student_homeworks(db, user["id"])
+        schema_missing = False
+    except sqlite3.OperationalError:
+        items, schema_missing = [], True
+    return render_template(
+        "homework/list.html", homework_rows=items, schema_missing=schema_missing,
+        error=(request.args.get("error") or "").strip() or None,
+    )
+
+
+@app.post("/homework/<int:homework_id>/start")
+@student_required
+def start_homework(homework_id):
+    db = get_db()
+    try:
+        hw = homework.get_for_student(db, homework_id, current_user()["id"])
+        started = homework.start_attempt(db, hw, current_user()["id"])
+    except homework.HomeworkError as exc:
+        return redirect(url_for("student_homework", error=str(exc)))
+    except sqlite3.OperationalError:
+        return redirect(url_for("student_homework",
+                                error="数据库还没升级，请联系老师运行 scripts/init_db.py"))
+    endpoint = {
+        "vowel": "practice_vowel",
+        "read-translate": "practice_read_translate",
+        "listen-spell": "practice_listen_spell",
+    }[hw["practice_type"]]
+    return redirect(url_for(endpoint, session_id=started["session_id"]))
 
 
 @app.route("/result/<int:session_id>")
@@ -1079,12 +1357,22 @@ def result_page(session_id):
         # 这里不查库，也就保证了一个旧的服务器会话 id 不会在别人机器上翻出内容。
         return render_template("result_local.html", session_id=session_id)
 
-    row = get_db().execute(
-        "SELECT * FROM practice_sessions WHERE id = ? AND user_id = ?",
-        (session_id, current_user()["id"]),
-    ).fetchone()
+    db = get_db()
+    user = current_user()
+    row = db.execute(
+        "SELECT * FROM practice_sessions WHERE id = ?", (session_id,)).fetchone()
     if not row:
         return render_template("404.html"), 404
+    if row["user_id"] != user["id"]:
+        # 老师看学生作业尝试：只放行自己布置的那份作业里的会话，
+        # 不是「管理员可以看全站任何人的结果页」。
+        allowed = False
+        if user.get("is_admin") and row["homework_id"]:
+            hw = db.execute("SELECT created_by FROM homework WHERE id = ?",
+                            (row["homework_id"],)).fetchone()
+            allowed = bool(hw and hw["created_by"] == user["id"])
+        if not allowed:
+            return render_template("404.html"), 404
 
     records = get_db().execute(
         "SELECT seq, question_json, user_answer, is_correct, recording_path "
@@ -1118,7 +1406,33 @@ def result_page(session_id):
 @api_login_required
 def api_vowel_questions():
     data = json_body()
-    mode = data.get("mode", "word")
+    session_row = None
+    if not is_local() and data.get("session_id") is not None:
+        session_row = _owned_open_session(data.get("session_id"))
+        if not session_row:
+            return jsonify({"error": "练习会话不存在"}), 404
+
+    locked = None
+    if session_row and session_row["homework_id"]:
+        hw = homework.get_homework(get_db(), session_row["homework_id"])
+        if not hw:
+            return jsonify({"error": "作业不存在，请联系老师"}), 404
+        if hw["practice_type"] != "vowel":
+            return jsonify({"error": "这场作业不是近似音区分"}), 400
+        if session_row["finished"]:
+            return already_finished(session_row["id"])
+        # 作业会话的题量、组、题型、限时全部以老师存下的参数为准，
+        # 前端即使改了输入框（或直接 curl）也改不了这些值。
+        locked = hw["params"]
+        mode = locked.get("mode", "word")
+        group_key = locked.get("group_key", "")
+        requested = int(locked.get("count", 10))
+        time_limit = locked.get("time_limit", practice_profile()["time_limit"])
+    else:
+        mode = data.get("mode", "word")
+        group_key = data.get("group_key", "")
+        time_limit = practice_profile()["time_limit"]
+
     builder = VOWEL_BUILDERS.get(mode)
     if builder is None:
         return jsonify({"error": "未知的练习类型，请选单词练习或句子练习"}), 400
@@ -1126,9 +1440,10 @@ def api_vowel_questions():
         # 服务器模式下这里从不下发答案，题目必须挂在一场会话上，作答时才能换回对错
         return jsonify({"error": "缺少 session_id：页面脚本可能是旧版本，请刷新页面后重新开始"}), 400
     try:
-        requested = as_count(data.get("count", MISSING), 10)
+        if locked is None:
+            requested = as_count(data.get("count", MISSING), 10)
         questions = builder(
-            data.get("group_key", ""),
+            group_key,
             requested,
             # 不再按账号设置固定性别：默认随机，只有显式传 f/m 才锁定
             data.get("voice", practice.DEFAULT_VOWEL_VOICE),
@@ -1153,7 +1468,7 @@ def api_vowel_questions():
     return jsonify({
         "questions": questions,
         "mode": mode,
-        "time_limit": practice_profile()["time_limit"],
+        "time_limit": time_limit,
         "requested": requested,
         "actual": len(questions),
     })
@@ -1171,10 +1486,26 @@ def api_words_all():
 @api_login_required
 def api_words():
     data = json_body()
-    try:
-        requested = as_count(data.get("count", MISSING), config.DEFAULT_QUESTION_COUNT)
-    except ValueError as exc:
-        return jsonify({"error": str(exc)}), 400
+    session_row = None
+    if not is_local() and data.get("session_id") is not None:
+        session_row = _owned_open_session(data.get("session_id"))
+        if not session_row:
+            return jsonify({"error": "练习会话不存在"}), 404
+    if session_row and session_row["homework_id"]:
+        hw = homework.get_homework(get_db(), session_row["homework_id"])
+        if not hw:
+            return jsonify({"error": "作业不存在，请联系老师"}), 404
+        if hw["practice_type"] not in ("read-translate", "listen-spell"):
+            return jsonify({"error": "这场作业不是看读译或听读写"}), 400
+        if session_row["finished"]:
+            return already_finished(session_row["id"])
+        # 作业题量由老师固定，忽略前端传来的 count
+        requested = int(hw["params"].get("count", config.DEFAULT_QUESTION_COUNT))
+    else:
+        try:
+            requested = as_count(data.get("count", MISSING), config.DEFAULT_QUESTION_COUNT)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
     words, bank_size = practice.random_words(requested)
     for w in words:
         # practice.random_words 已经按题随机挑好性别，这里只把相对路径换成 URL
@@ -1241,8 +1572,8 @@ def _owned_open_session(session_id):
     except (TypeError, ValueError):
         return None
     return get_db().execute(
-        "SELECT id, practice_type, finished, questions_json FROM practice_sessions "
-        "WHERE id = ? AND user_id = ?",
+        "SELECT id, practice_type, finished, questions_json, homework_id, params_json "
+        "FROM practice_sessions WHERE id = ? AND user_id = ?",
         (sid, current_user()["id"]),
     ).fetchone()
 

@@ -1,0 +1,204 @@
+{% extends "admin/layout.html" %}
+{% block title %}布置作业 · 英语词汇发音练习平台{% endblock %}
+
+{% block admin_content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div class="me-auto">
+    <h2 class="h4 mb-1"><i class="bi bi-journal-plus me-2"></i>布置作业</h2>
+    <div class="text-muted small">选定练习后，下面这套参数会固定给学生，学生在作业里不能修改。</div>
+  </div>
+  <a class="btn btn-outline-secondary" href="{{ url_for('admin_homework') }}">返回作业列表</a>
+</div>
+
+{% if error %}
+<div class="alert alert-danger"><i class="bi bi-exclamation-circle me-1"></i>{{ error }}</div>
+{% endif %}
+
+{% if schema_missing %}
+<div class="alert alert-warning">
+  <i class="bi bi-exclamation-triangle me-2"></i><strong>数据库还没升级。</strong>
+  请先运行 <code>python scripts/init_db.py</code>，再刷新本页。
+</div>
+{% endif %}
+
+{% if not class_rows and not schema_missing %}
+<div class="alert alert-warning">
+  <i class="bi bi-people me-1"></i>还没有班级，无法布置作业。请先到
+  <a href="{{ url_for('admin_classes') }}" class="alert-link">班级管理</a> 建班。
+</div>
+{% endif %}
+
+<form method="post" id="homework-form">
+  <div class="card shadow-sm mb-3">
+    <div class="card-body">
+      <h3 class="h6 mb-3"><i class="bi bi-card-text me-1"></i>基本信息</h3>
+      <div class="row g-3">
+        <div class="col-lg-6">
+          <label class="form-label" for="title">作业名称</label>
+          <input class="form-control" id="title" name="title" required maxlength="120"
+                 value="{{ form.title }}" placeholder="例如 第 3 周听读写作业">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="start_date">起始日期</label>
+          <input type="date" class="form-control" id="start_date" name="start_date" required
+                 value="{{ form.start_date }}">
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="end_date">截止日期</label>
+          <input type="date" class="form-control" id="end_date" name="end_date" required
+                 value="{{ form.end_date }}">
+          <div class="form-text">起止日期都包含当天。</div>
+        </div>
+      </div>
+
+      <div class="row g-3 mt-1">
+        <div class="col-md-3">
+          <label class="form-label" for="min_attempts">最少尝试次数</label>
+          <input type="number" class="form-control" id="min_attempts" name="min_attempts"
+                 min="1" max="999" inputmode="numeric" required value="{{ form.min_attempts }}">
+          <div class="form-text">达到这个次数才算完成作业。</div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="max_attempts">最多尝试次数</label>
+          <input type="number" class="form-control" id="max_attempts" name="max_attempts"
+                 min="1" max="999" inputmode="numeric" value="{{ form.max_attempts }}">
+        </div>
+        <div class="col-md-3 d-flex align-items-center">
+          <div class="form-check form-switch mt-4">
+            <input class="form-check-input" type="checkbox" role="switch" id="unlimited"
+                   name="unlimited" value="1" {% if form.unlimited %}checked{% endif %}>
+            <label class="form-check-label" for="unlimited">最多尝试次数无上限</label>
+          </div>
+        </div>
+        <div class="col-md-3">
+          <div class="alert alert-light border small mb-0 mt-4">
+            达到最少次数后标记为已完成；达到最多次数后不能再尝试。
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-body">
+      <h3 class="h6 mb-3"><i class="bi bi-sliders me-1"></i>固定给学生的练习参数</h3>
+      <div class="row g-3">
+        <div class="col-md-4">
+          <label class="form-label" for="practice_type">练习类型</label>
+          <select class="form-select" id="practice_type" name="practice_type" required>
+            {% for key, label in practice_labels.items() %}
+            <option value="{{ key }}" {% if form.practice_type == key %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label" for="count">题目数量</label>
+          <input type="number" class="form-control" id="count" name="count" min="1" max="100"
+                 inputmode="numeric" required value="{{ form.count }}">
+        </div>
+      </div>
+
+      <div class="row g-3 mt-1" data-settings="read-translate listen-spell">
+        <div class="col-md-3">
+          <label class="form-label" for="round1_seconds">第一轮时长（秒）</label>
+          <input type="number" class="form-control" id="round1_seconds" name="round1_seconds"
+                 min="{{ rhythm.round1.min }}" max="{{ rhythm.round1.max }}" step="0.1"
+                 inputmode="decimal" value="{{ form.round1_seconds }}">
+          <div class="form-text">看读译是看词朗读，听读写是跟读录音。</div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="round2_seconds">第二轮时长（秒）</label>
+          <input type="number" class="form-control" id="round2_seconds" name="round2_seconds"
+                 min="{{ rhythm.round2.min }}" max="{{ rhythm.round2.max }}" step="0.5"
+                 inputmode="decimal" value="{{ form.round2_seconds }}">
+          <div class="form-text">写译文 / 拼写的限时。</div>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label" for="round_gap">题间停顿（秒）</label>
+          <input type="number" class="form-control" id="round_gap" name="round_gap"
+                 min="{{ rhythm.gap.min }}" max="{{ rhythm.gap.max }}" step="0.05"
+                 inputmode="decimal" value="{{ form.round_gap }}">
+        </div>
+        <div class="col-md-3 d-flex align-items-center" data-settings="listen-spell">
+          <div class="form-check form-switch mt-4">
+            <input class="form-check-input" type="checkbox" role="switch" id="overlap_record"
+                   name="overlap_record" value="1" {% if form.overlap_record %}checked{% endif %}>
+            <label class="form-check-label" for="overlap_record">第一轮边播边录</label>
+          </div>
+        </div>
+      </div>
+
+      <div class="row g-3 mt-1" data-settings="vowel">
+        <div class="col-md-4">
+          <label class="form-label" for="group_key">近似音组</label>
+          <select class="form-select" id="group_key" name="group_key">
+            <option value="">选择一组…</option>
+            {% for g in vowel_groups %}
+            <option value="{{ g.group_key }}" {% if form.group_key == g.group_key %}selected{% endif %}>
+              {{ g.group_key }} — {{ g.label }}（单词 {{ g.pair_count }} 组{% if g.sentence_pair_count %}，句子 {{ g.sentence_pair_count }} 组{% endif %}）
+            </option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="col-md-3">
+          <label class="form-label">题型</label>
+          <div class="btn-group d-flex" role="group">
+            <input type="radio" class="btn-check" name="mode" id="mode_word" value="word"
+                   {% if form.mode != 'sentence' %}checked{% endif %}>
+            <label class="btn btn-outline-warning" for="mode_word">单词练习</label>
+            <input type="radio" class="btn-check" name="mode" id="mode_sentence" value="sentence"
+                   {% if form.mode == 'sentence' %}checked{% endif %}>
+            <label class="btn btn-outline-warning" for="mode_sentence">句子练习</label>
+          </div>
+        </div>
+        <div class="col-md-2">
+          <label class="form-label" for="time_limit">每题限时（秒）</label>
+          <input type="number" class="form-control" id="time_limit" name="time_limit"
+                 min="{{ vowel_bounds[0] }}" max="{{ vowel_bounds[1] }}" step="0.1"
+                 inputmode="decimal" value="{{ form.time_limit }}">
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="card shadow-sm mb-3">
+    <div class="card-body">
+      <h3 class="h6 mb-3"><i class="bi bi-people me-1"></i>布置给哪些班级</h3>
+      {% if class_rows %}
+      <div class="row g-2">
+        {% for cls in class_rows %}
+        <div class="col-md-6 col-xl-4">
+          <label class="border rounded p-3 d-flex gap-2 align-items-start h-100">
+            <input class="form-check-input mt-1" type="checkbox" name="class_ids"
+                   value="{{ cls.id }}" {% if cls.id|string in form.class_ids %}checked{% endif %}>
+            <span>
+              <span class="fw-semibold d-block">{{ cls.name }}</span>
+              <span class="text-muted small">
+                {{ cls.start_date }} 至 {{ cls.end_date }}
+                {% if cls.member_count is defined %} · {{ cls.member_count }} 人{% endif %}
+              </span>
+            </span>
+          </label>
+        </div>
+        {% endfor %}
+      </div>
+      {% else %}
+      <div class="text-muted">还没有班级可选。</div>
+      {% endif %}
+      <div class="form-text mt-2">勾选几个班，作业就同时发给这几个班的学生。</div>
+    </div>
+  </div>
+
+  <div class="d-flex gap-2">
+    <button class="btn btn-success px-4" type="submit" {% if not class_rows %}disabled{% endif %}>
+      <i class="bi bi-check-lg me-1"></i>布置作业
+    </button>
+    <a class="btn btn-outline-secondary" href="{{ url_for('admin_homework') }}">取消</a>
+  </div>
+</form>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('scripts_js', filename='admin-homework.js') }}"></script>
+{% endblock %}

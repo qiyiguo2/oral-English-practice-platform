@@ -33,6 +33,10 @@
     <a class="nav-link text-nowrap {% if admin_active == 'classes' %}active{% endif %}"
        href="{{ url_for('admin_classes') }}"><i class="bi bi-people me-1"></i>班级管理</a>
   </li>
+  <li class="nav-item">
+    <a class="nav-link text-nowrap {% if admin_active == 'homework' %}active{% endif %}"
+       href="{{ url_for('admin_homework') }}"><i class="bi bi-journal-check me-1"></i>作业布置</a>
+  </li>
 </ul>
 
 {% block admin_content %}{% endblock %}
