@@ -31,6 +31,20 @@
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('practice') }}">练习</a></li>
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('settings') }}">设置</a></li>
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('account') }}">账号</a></li>
+        {% if current_user.is_admin %}
+        <li class="nav-item">
+          <a class="nav-link text-warning fw-semibold" href="{{ url_for('admin_home') }}">
+            <i class="bi bi-speedometer2 me-1"></i>管理
+          </a>
+        </li>
+        {% else %}
+        <li class="nav-item">
+          <a class="nav-link text-white-50"
+             href="{{ url_for('my_class') if my_class else url_for('join_class') }}">
+            <i class="bi bi-people me-1"></i>{{ '我的班级' if my_class else '加入班级' }}
+          </a>
+        </li>
+        {% endif %}
         {% endif %}
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('help_page') }}">帮助</a></li>
       </ul>

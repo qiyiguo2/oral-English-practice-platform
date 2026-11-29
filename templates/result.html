@@ -66,12 +66,26 @@
                     {{ '实际播的是这句' if item.mode == 'sentence' else '实际播放的是这个' }}
                   </div>
                   {% endif %}
+                  {% if opt.play_url %}
+                  {# issue #14：两个选项都能单独听，本次播放的那条用实心按钮标出来 #}
+                  <button class="btn btn-sm mt-2 {{ 'btn-success' if opt.index == item.answer else 'btn-outline-primary' }}"
+                          data-audio="{{ opt.play_url }}">
+                    <i class="bi bi-play-fill"></i>
+                    {{ '本次播放的录音' if opt.index == item.answer else '听 ' ~ opt.index ~ ' 号（对比）' }}
+                  </button>
+                  {% endif %}
                 </div>
               </div>
               {% endfor %}
             </div>
             <p class="mb-1">你的选择：<strong>{{ item.user_answer if item.user_answer else '无回答' }}</strong>
               · 正确答案：<strong>{{ item.answer }}</strong></p>
+            {% if item.compare_urls|length > 1 and item.compare_urls[0] and item.compare_urls[1] %}
+            <button class="btn btn-sm btn-outline-success me-2"
+                    data-audio="{{ item.compare_urls[0] }}" data-then-audio="{{ item.compare_urls[1] }}">
+              <i class="bi bi-sort-down me-1"></i>依次对比两项
+            </button>
+            {% endif %}
             <button class="btn btn-sm btn-outline-primary" data-audio="{{ item.audio_url }}">
               <i class="bi bi-volume-up me-1"></i>{{ '再听一遍句子' if item.mode == 'sentence' else '再听一遍' }}
             </button>
@@ -148,14 +162,23 @@
 
 {% block scripts %}
 <script>
-// 结果页的播放：有音频 URL 就放音频，没有则退回浏览器语音合成
+// 结果页的播放：有音频 URL 就放音频，没有则退回浏览器语音合成。
+// 两个容易踩的点（issue #10）：
+//   ① 快速连点两条录音会「串音」——先 Common.stopAudio() 把上一条停掉再播新的；
+//   ② playUrl 的 Promise 被拒绝时以前没人接，播放失败在学生眼里毫无反应，这里给提示。
+function playResultUrl(url) {
+  return Common.playUrl(url).catch(() => {
+    Common.toast('音频播放失败，请检查网络后重试', 'warning');
+  });
+}
 document.querySelectorAll('[data-audio]').forEach(btn => {
   btn.addEventListener('click', () => {
+    Common.stopAudio();
     const url = btn.dataset.audio;
     if (url) {
       Common.playUrl(url, () => {
-        if (btn.dataset.thenAudio) Common.playUrl(btn.dataset.thenAudio);
-      });
+        if (btn.dataset.thenAudio) playResultUrl(btn.dataset.thenAudio);
+      }).catch(() => Common.toast('音频播放失败，请检查网络后重试', 'warning'));
     } else if (btn.dataset.say) {
       Common.speak(btn.dataset.say);
     } else {

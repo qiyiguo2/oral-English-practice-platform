@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}加入班级 · 英语词汇发音练习平台{% endblock %}
+
+{% block content %}
+<div class="row justify-content-center">
+  <div class="col-lg-8 col-xl-6">
+    <h1 class="h4 mb-3"><i class="bi bi-person-plus me-2"></i>加入班级</h1>
+
+    {% if not pending %}
+    <div class="alert alert-warning">
+      <strong>没有找到与你账号关联的班级。</strong>
+      班级邀请码是在注册时填写的；如果你注册时没填或填的不是班级码，请联系任课老师核对。
+    </div>
+    <a class="btn btn-outline-secondary" href="{{ url_for('index') }}">返回首页</a>
+    {% else %}
+
+    <div class="alert alert-info">
+      你即将加入「<strong>{{ pending.name }}</strong>」，请确认，如有误，请联系老师。
+    </div>
+
+    <div class="card mb-3">
+      <div class="card-body">
+        <div class="text-muted small">
+          <i class="bi bi-calendar3 me-1"></i>课程日期 {{ pending.start_date }} ~ {{ pending.end_date }}
+          <span class="ms-3"><i class="bi bi-people me-1"></i>班级上限 {{ pending.max_students }} 人</span>
+        </div>
+      </div>
+    </div>
+
+    {% if error %}
+    <div class="alert alert-danger">{{ error }}</div>
+    {% endif %}
+
+    <div class="card">
+      <div class="card-body">
+        <form method="post" action="{{ url_for('join_class') }}">
+          <div class="row g-3">
+            <div class="col-md-6">
+              <label class="form-label" for="join-name">全名</label>
+              <input class="form-control" id="join-name" name="full_name" required
+                     maxlength="50" value="{{ form.full_name }}" placeholder="例如 张三">
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="join-no">学号</label>
+              <input class="form-control" id="join-no" name="student_no" required
+                     maxlength="32" value="{{ form.student_no }}" placeholder="例如 2300012345">
+              <div class="form-text">2~32 位字母、数字或连字符。</div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="join-seat">座位号</label>
+              <input class="form-control" id="join-seat" name="seat_no" required
+                     maxlength="2" pattern="[A-Ga-g][1-4]" title="一个大写字母 A~G 加 1~4 的数字，例如 D4"
+                     value="{{ form.seat_no }}" placeholder="例如 D4">
+              <div class="form-text">A~G 行 + 1~4 列，例如 D4。</div>
+            </div>
+            <div class="col-md-6">
+              <label class="form-label" for="join-dept">院系</label>
+              <input class="form-control" id="join-dept" name="department" required
+                     maxlength="100" value="{{ form.department }}" placeholder="例如 城市与环境学院">
+            </div>
+          </div>
+          <div class="form-text mt-2">
+            一个账号只能加入一个班级；座位号和学号在班里唯一。填错请联系老师。
+          </div>
+          <button class="btn btn-success mt-3" type="submit">确认加入</button>
+          <a class="btn btn-outline-secondary mt-3" href="{{ url_for('index') }}">稍后再说</a>
+        </form>
+      </div>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

@@ -31,7 +31,6 @@ from init_db import (  # noqa: E402  复用同一套文件名规则，避免两�
     WORD_AUDIO_DIR,
 )
 
-DEFAULT_SOURCE = r"C:\Users\10420\Desktop\English\教材配套录音E-prime版\教材配套录音E-prime版"
 # 4A 句子要先把音频转成文字才能出题，转写清单由 stt 脚本生成后放在这里
 DEFAULT_MANIFEST = os.path.join(BASE_DIR, "scripts", "sentence_manifest.json")
 
@@ -142,6 +141,16 @@ def import_vowel(lessons, size_box, dry_run):
     return groups
 
 
+def existing_sentence_texts():
+    """读已有的 sentence_texts.json；不存在或坏了就当空，别让一次导入把它弄丢。"""
+    try:
+        with open(SENTENCE_TEXTS_JSON, encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
 def import_sentences(size_box, dry_run, manifest_path):
     """4A 句子音频 → static/audio/sentence/<组名>/<对立对>.<选项>-<词>.<f|m>.mp3
 
@@ -149,6 +158,10 @@ def import_sentences(size_box, dry_run, manifest_path):
     转写产出的清单（默认 scripts/sentence_manifest.json）：清单里已经按基频把 q / s
     两个发音人分成女声 / 男声，并给出识别出来的整句。整句文本另外写到
     scripts/sentence_texts.json，由 init_db.py 登记进 sentence_items。
+
+    清单可能只覆盖部分组（比如只补转写了某几课）：**只替换清单里出现的组**，
+    其余组的整句文本原样保留 —— 以前整份重写，一次部分导入就把别的组的句子题清空了
+    （issue #11）。
     """
     if not os.path.isfile(manifest_path):
         print("  找不到句子清单，先跑转写生成：", manifest_path)
@@ -157,7 +170,7 @@ def import_sentences(size_box, dry_run, manifest_path):
     with open(manifest_path, encoding="utf-8") as fh:
         entries = json.load(fh)["items"]
 
-    texts = {}
+    fresh = {}
     kept = 0
     missing_src = []
     for entry in entries:
@@ -175,14 +188,17 @@ def import_sentences(size_box, dry_run, manifest_path):
                                f"{item_no}.{option_no}-{word}.{voice}{ext}")
             copy_file(src, dst, size_box, dry_run)
             kept += 1
-        texts.setdefault(group_key, {})[f"{item_no}.{option_no}"] = entry["sentence"]
+        fresh.setdefault(group_key, {})[f"{item_no}.{option_no}"] = entry["sentence"]
+
+    merged = existing_sentence_texts()
+    merged.update(fresh)        # 只动这次清单涉及的组，其余组保留
 
     if not dry_run:
         with open(SENTENCE_TEXTS_JSON, "w", encoding="utf-8") as fh:
-            json.dump(texts, fh, ensure_ascii=False, indent=1, sort_keys=True)
+            json.dump(merged, fh, ensure_ascii=False, indent=1, sort_keys=True)
 
-    print(f"  句子音频 {kept} 个、整句文本 {sum(len(v) for v in texts.values())} 条"
-          f"（{len(texts)} 组）")
+    print(f"  句子音频 {kept} 个、本次更新整句文本 {sum(len(v) for v in fresh.values())} 条"
+          f"（{len(fresh)} 组）；文件里共 {len(merged)} 组")
     if missing_src:
         print(f"  清单里有 {len(missing_src)} 个源文件不存在，已跳过，例如 {missing_src[0]}")
     return kept
@@ -223,13 +239,17 @@ def import_words(lessons, size_box, dry_run):
 
 def main():
     parser = argparse.ArgumentParser(description="导入教材配套录音的 3B / 3A 音频")
-    parser.add_argument("--source", default=os.environ.get("AUDIO_PACKAGE_DIR", DEFAULT_SOURCE))
+    # 源目录因机器而异，不再把作者本机的路径写进仓库；必须显式给 --source 或 AUDIO_PACKAGE_DIR
+    parser.add_argument("--source", default=os.environ.get("AUDIO_PACKAGE_DIR"),
+                        help="录音包目录；不写则读环境变量 AUDIO_PACKAGE_DIR")
     parser.add_argument("--only", choices=("all", "vowel", "word", "sentence"), default="all")
     parser.add_argument("--manifest", default=os.environ.get("SENTENCE_MANIFEST", DEFAULT_MANIFEST),
                         help="4A 句子的转写清单（含性别切分与整句文本）")
     parser.add_argument("--dry-run", action="store_true", help="只统计要复制多少文件，不写盘")
     args = parser.parse_args()
 
+    if not args.source:
+        parser.error("请用 --source 指定录音包目录，或设置环境变量 AUDIO_PACKAGE_DIR")
     if not os.path.isdir(args.source):
         print("找不到录音包目录：", args.source)
         return 1
