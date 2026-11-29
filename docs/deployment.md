@@ -104,6 +104,7 @@ ep scripts/init_db.py
 
 `init_db.py` 会创建数据库（默认 `data/app.db`，SQLite）并扫描 `static/audio/` 下的音频文件登记到数据库。
 重复执行是安全的：表用 `CREATE TABLE IF NOT EXISTS` 建，老库缺的列会用 `ALTER TABLE` 补上。
+班级管理用的 `classes` / `class_members` 两张表也在这里建出来（升级时同样跑这一句）。
 
 ### 2.5 配置 gunicorn
 
@@ -335,6 +336,18 @@ sudo KEEP_DAYS=30 /opt/english-practice/app/scripts/backup.sh /mnt/nas/english-p
 
 录音每天是整份打包，录音多了以后备份目录会按「录音总量 × 保留天数」增长，留意磁盘。
 
+`static/audio/` 下的教材音频和老师后来在管理页上传的音频**不在 backup.sh 的备份范围里**；
+`data/audio-trash/`（管理页删除音频的回收站）同样不在。这两块是老师那边唯一的素材，
+建议单独定期打包，例如：
+
+```bash
+sudo tar -czf /var/backups/english-practice/audio-$(date +%Y%m%d).tar.gz \
+    -C /opt/english-practice/app/static audio \
+    -C /opt/english-practice/app/data audio-trash
+```
+
+（`audio-trash` 目录可能不存在，按需去掉。音频体积大，按学期/教材版本留即可，不必每天全量。）
+
 ### 5.3 查看日志
 
 ```bash
@@ -394,7 +407,55 @@ ep scripts/cleanup_recordings.py --days 7 --delete
 每个账号上传录音有配额（`RECORDING_MAX_FILES` / `RECORDING_MAX_MB`，见 env 模板），
 学生撞到 429 时让他清理旧练习；老师侧的清理就是这个脚本。
 
-### 5.6 清理测试数据
+### 5.6 管理员账户与音频维护
+
+网页管理入口是 `/admin`，只对 `users.is_admin = 1` 的账号开放；学生访问返回 403，
+`local` 模式没有管理员概念。第一次用先给老师账号授权：
+
+```bash
+# 先确认账号已经注册过；用户名就是登录名
+ep scripts/manage_admin.py list
+ep scripts/manage_admin.py grant teacher
+ep scripts/manage_admin.py revoke teacher     # 不允许撤掉最后一个管理员
+```
+
+`manage_admin.py` 第一次运行会检查 `users` 表，缺 `is_admin` 列就自动补上；
+`init_db.py` 的迁移也会补同一列。改的是库里的标记，**不用重启服务**。
+
+管理页做三件事：
+
+- `/admin`：跨近似音单词 / 整句 / 词库的检索，新建和删除近似音组，词库入口与统计；
+- `/admin/vowel/<group_key>`：该组的单词音频（题号 × 选项 × 男女声）和句子音频，试听、上传、
+  删除；上传句子时同时写整句文本；
+- `/admin/words`：词库列表，搜索、改中文释义、按女声 / 男声 / 单轨上传试听删除。
+
+上传按平台命名约定落盘，单词拼错会被 409 拦下并给候选词；老师在页面上确认「仍然上传」后，
+服务端按正确词形改名保存，不会把拼错的文件名留在磁盘上。删除音频不真删，移到
+`data/audio-trash/<时间>/static/audio/...`，数据库里清空对应槽位；恢复时把文件挪回原路径，
+再在该页重新上传（或跑一次 `init_db.py` 扫描）。
+
+管理页是按 PC 端设计的（宽表格、文件选择、试听），手机能打开但不建议操作；页面顶部有提示。
+这两块目录（`static/audio/`、`data/audio-trash/`）不在 `backup.sh` 的范围内，见 5.2 的补充备份。
+
+### 5.7 班级管理
+
+第一次使用前跑一次 `ep scripts/init_db.py`，它会补建 `classes` / `class_members` 两张表
+（幂等，不动已有数据）。然后在管理页 `/admin/classes` 建班，或者直接访问这个地址。
+
+- 建班填名称、最大人数（默认 28）、课程起止日期；同一个事务里生成一个可用次数等于
+  班级人数的邀请码。码显示在班级列表与班级页上，旁边有复制按钮。
+- 学生拿这个码注册（`REGISTER_MODE=invite`），登录后首页/导航出现「加入班级」，
+  填全名、学号、座位号、院系后进班；之后入口变成「我的班级」。
+- 班级页按座位号列出学生、练习次数、平均正确率、作业总分、录音数，点学生看最近
+  30 场练习。平均正确率 = 总正确数 / 总题数；作业总分要等作业功能（issue #16）
+  给 `practice_sessions` 加上 `homework_id` 后才会出数，现在显示 0。
+- 删班只删班级与成员关系，并把班级邀请码软吊销；学生账号、练习记录、录音都保留。
+  删掉的班不能恢复，成员要重新加入（重新建班会发新码）。
+
+班级数据就在 `data/app.db` 里，`backup.sh` 已经覆盖。学生录音仍按原规则在
+`data/recordings/`，同样在备份范围内。
+
+### 5.8 清理测试数据
 
 仓库里**暂时没有**批量清理测试号和删除单个账号的脚本（这里以前引用的
 `scripts/cleanup_testdata.py`、`scripts/del_user.sh` 并不在仓库里）。

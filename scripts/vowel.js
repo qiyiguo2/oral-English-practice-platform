@@ -10,7 +10,11 @@
 
   const VOICE_LABEL = { f: "女声", m: "男声" };
   const MODE_HINT_DEFAULT = "句子练习放的是含该词的整句，屏幕上仍然只给句中变化的那两个词。";
-  const esc = text => String(text).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
+  // 属性值和文本都走这里：以前的映射表只转 & < >，选项词里带引号时
+  // aria-label="1 号：..." 会被提前闭合（issue #10）。
+  const esc = text => String(text).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
 
   let sessionId = null;
   let questions = [];
@@ -30,7 +34,9 @@
       count: Number($("count").value) || 10,
       mode: (document.querySelector('input[name="mode"]:checked') || {}).value || "word",
       // 性别不再由用户选：不传 voice，后端按每题随机抽男声或女声
-      time_limit: Number($("time_limit").value) || 1
+      // 每题限时夹在 1–30 秒：填 0 或负数会让倒计时一出来就判「无回答」，
+      // 填个离谱的大数则整场练习停在某一题上（issue #10）。
+      time_limit: Math.min(30, Math.max(1, Number($("time_limit").value) || 1))
     };
   }
 

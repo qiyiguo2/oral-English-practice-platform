@@ -82,14 +82,22 @@ db.py                 SQLite 连接
 services/auth.py      注册、登录、改密码、设置
 services/registration.py
                       注册闸门：邀请码的校验 / 占用 / 吊销，码存在数据库里不在配置里
+services/classes.py   班级与成员：建班发码、学生加入、名单成绩、删班（issue #17）
 services/practice.py  抽题（近似音对立对随机、乱序选项、单词每题随机抽男声/女声）
 services/recordings.py
                       录音文件名规则与按账号的磁盘用量统计（上传配额、清理脚本共用一份）
+services/audio_admin.py
+                      管理员音频管理：新建/删除近似音组、上传/删除单词与句子音频、
+                      词库释义与音频、拼写纠错、删除时移入回收站
 scripts/init_db.py    建库、种子数据、扫描 static/audio 下的近似音 / 句子 / 单词音频
 scripts/manage_invite.py
                       发码 / 码表 / 吊销 / 恢复 / 查「谁用哪个码注册」，第一次跑顺手补上那两张表
 scripts/cleanup_recordings.py
                       清理孤儿录音（已上传但成绩没提交的），默认只报告，加 --delete 才删
+scripts/manage_admin.py
+                      授予 / 收回管理员（老师）权限，列出现有管理员；第一次跑顺手补 is_admin 列
+scripts/admin.js      管理员页面的上传、删除、试听与「仍然上传」确认
+scripts/classes.js    班级页的复制邀请码（Clipboard API + execCommand 兜底）
 scripts/import_audio_package.py
                       把教材配套录音（3B 单词对立对 / 4A 句子对立词 / 3A 单词朗读）
                       复制进 static/audio，命名沿用平台约定，幂等可重跑
@@ -121,6 +129,8 @@ templates/result_local.html
                       本地模式的结果页空壳：内容由 local-result.js 现取现画，后端不查库
 templates/local_data.html
                       本地模式的「我的数据」页，同样只是个壳
+templates/admin/      管理员页面：控制台、近似音组、词库
+templates/classes/    班级页面：老师建班/名单/学生主页，学生加入/我的班级
 templates/mode_notice.html
                       本地模式下有人访问 /login /register 时给的解释页
 static/css/style.css  自定义样式
@@ -133,6 +143,7 @@ static/audio/word3000/
                       登记到 words.audio_f / audio_m
 data/app.db           SQLite 数据库
 data/recordings/      用户朗读录音（已 gitignore，不进版本库）
+data/audio-trash/     管理员删除音频后的回收站，按删除时间分目录（已 gitignore）
 ```
 
 ## 三个模块的流程
@@ -215,6 +226,71 @@ python scripts/manage_invite.py purge pku2026          # 确认不用追溯了�
 实际上限是配额的 2 倍，形同虚设；反代后面拿不到真实 IP（没装 ProxyFix）；而按目标计数的
 锁闸本身就是自我拒绝服务——机器人自己撞满配额，全班就注册不上了。挡口令爆破靠的是码的熵。
 真要对公网，限速加在 nginx 那一层（`limit_req_zone` + `location = /register`）。
+
+## 管理员（老师）账户与音频管理
+
+站里没有单独的「老师」角色，只有 `users.is_admin` 一个布尔标记。有标记的账号，导航栏会多出
+黄色的「管理」入口（`/admin`）；学生账号直接访问管理页会得到 403，管理 API 返回 JSON 403。
+`local` 模式没有管理员概念，管理入口一律拒绝。
+
+建好账号后授予管理员：
+
+```bash
+python scripts/manage_admin.py grant teacher      # 用户名
+python scripts/manage_admin.py list               # 现在谁是管理员
+python scripts/manage_admin.py revoke teacher     # 收回；不允许把最后一个管理员撤掉
+```
+
+线上用 `ep scripts/manage_admin.py ...`（以服务账号读写库，见 `docs/deployment.md` 5.5）。
+这个脚本第一次跑会自动给老库补 `is_admin` 列，`init_db.py` 也会补，所以升级顺序不受影响；
+改的是数据库里的标记，不用重启服务。
+
+管理页按 issue #15 的验收点做：
+
+- **首页**（`/admin`）：检索框同时搜近似音单词、近似音整句和词库；新建近似音组；删除整组；
+  词库统计与入口；顶部有「建议在电脑上使用」提示。班级管理已经接上（见下一节），
+  作业布置入口仍是 issue #16 的占位页。
+- **近似音组页**（`/admin/vowel/<group_key>`）：单词音频按「题号 × 选项」列出男女声，可试听、
+  上传、删除；句子音频单独一张表，上传时同时填整句文本。组分两种目录：
+  `static/audio/vowel/<group_key>/` 与 `static/audio/sentence/<group_key>/`。
+- **词库页**（`/admin/words`）：词典式列表，可搜索单词/释义，直接改中文释义，按女声 / 男声 /
+  单轨三个槽位上传、试听、删除。词库音频写到 `static/audio/word3000/`（新词表）或
+  `static/audio/word/`（老 3A 单轨）。
+
+上传的文件名必须符合平台约定：近似音单词/句子是 `题号.选项-单词.性别.wav|mp3`
+（如 `1.1-live.f.wav`）；词库是 `单词.f.mp3` / `单词.m.mp3`，单轨是 `单词.mp3`。
+文件名里的单词如果和这一行/这道题对不上，服务端会用 `difflib` 在词库里找最接近的词，
+返回 409 和候选；确认是拼写错误时页面会问「仍然上传」，强制上传后**按正确词形改名保存**，
+错的拼写不会留在磁盘上。题号、选项对不上同理，需要确认后才覆盖。
+
+删除音频**不真删**：文件移到 `data/audio-trash/<删除时间>/static/audio/...`，数据库里清空
+对应槽位；要恢复就手工把文件挪回原路径，再重新上传/扫描。`backup.sh` 只备份数据库和
+录音，**不备份 `static/audio` 与 `data/audio-trash`**，音频是老师这边唯一的素材，务必另外
+留一份（见 `docs/deployment.md` 5.2）。
+
+## 班级管理（issue #17）
+
+老师在 `/admin/classes` 建班：填班级名称（如「2026秋美国英语语音与听说词汇2班」）、
+最大人数（默认 28）和课程起止日期。建班与生成班级邀请码在同一个事务里完成，邀请码的
+可用次数等于班级人数；`manage_invite.py list` 里这个码的备注会显示「班级：<名称>」。
+班级页按座位号列出学生、练习次数、平均正确率、作业总分和录音数，点学生进个人主页，
+看最近 30 场练习与累计作答题数。
+
+学生侧：注册时填的就是班级邀请码，登录后首页顶端出现「加入班级」。页面会提示
+「你即将加入「<班级名>」，请确认，如有误，请联系老师」，再填全名、学号、座位号
+（A~G 行 + 1~4 列，如 `D4`，小写提交也接受）和院系。加入成功后导航与首页的入口
+变成「我的班级」，里面能看到班级信息、自己的平均正确率、作业总分和最近练习。
+一个账号只能加入一个班；学号和座位号在班内唯一；满员后拒绝加入。这些判断都在
+`services/classes.py`，人数上限用带条件的 `INSERT` 兜住并发。
+
+成绩口径：平均正确率 = 所有已交卷练习的总正确数 / 总题数，不是各场正确率的简单平均；
+作业总分 = 每次作业的个人平均分之和。作业功能（issue #16）还没落库时，
+`practice_sessions` 里没有 `homework_id` 这一列，作业总分显示 0；#16 加上该列后
+这里会自动开始统计，不需要改班级页。
+
+删班只删班级和成员关系，同时把邀请码软吊销；学生账号、练习记录和录音都不动。
+老库升级要跑一次 `python scripts/init_db.py` 建出 `classes` / `class_members`
+（幂等，不会清数据）；没跑之前管理页会显示「数据库还没升级」的提示。
 
 ## 移动端
 

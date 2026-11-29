@@ -150,6 +150,11 @@ window.WordAudio = WordAudio;
  */
 function bindWordAudio(getCurrentWord, options) {
   const revealWord = !((options || {}).revealWord === false);
+  // 徽章用 innerHTML 拼图标，单词和文件名必须转义：现在词库是干净的，
+  // 以后导入外部词表时一个带 < 或引号的词就能改页面结构（issue #10）。
+  const esc = text => String(text).replace(/[&<>"']/g, c => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
   const input = document.getElementById("audio-input");
   const inputOne = document.getElementById("audio-input-one");
   const status = document.getElementById("audio-status");
@@ -172,14 +177,14 @@ function bindWordAudio(getCurrentWord, options) {
     const suffix = revealWord ? `：${w.word}` : "";
     if (w.audio_url) {
       badge.className = "badge rounded-pill text-bg-success";
-      badge.innerHTML = `<i class="bi bi-headphones me-1"></i>真人音频${suffix}`;
+      badge.innerHTML = `<i class="bi bi-headphones me-1"></i>真人音频${esc(suffix)}`;
       return;
     }
     const local = WordAudio.has(w.word);
     badge.className = "badge rounded-pill " + (local ? "text-bg-info" : "text-bg-light text-dark border");
     badge.innerHTML = local
-      ? `<i class="bi bi-music-note-beamed me-1"></i>本地音频${suffix}`
-      : `<i class="bi bi-megaphone me-1"></i>合成发音${revealWord ? `（未导入 ${w.word} 的音频）` : "（本词还没有导入音频）"}`;
+      ? `<i class="bi bi-music-note-beamed me-1"></i>本地音频${esc(suffix)}`
+      : `<i class="bi bi-megaphone me-1"></i>合成发音${revealWord ? `（未导入 ${esc(w.word)} 的音频）` : "（本词还没有导入音频）"}`;
   }
 
   WordAudio.paintBadge = paintBadge;

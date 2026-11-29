@@ -21,6 +21,9 @@ data/recordings/
 # init_db.py --reset 把旧录音整体改名留底，同样是个人数据
 data/recordings.bak-*/
 
+# 管理员在网页上删除音频时挪进来的回收站（按时间分目录，保留原 static/audio 路径）
+data/audio-trash/
+
 # SQLite 库由 scripts/init_db.py 生成，里面是账号哈希与成绩，同样不进版本库
 data/*.db
 data/*.db-journal
