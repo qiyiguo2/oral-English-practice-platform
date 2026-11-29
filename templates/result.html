@@ -148,14 +148,23 @@
 
 {% block scripts %}
 <script>
-// 结果页的播放：有音频 URL 就放音频，没有则退回浏览器语音合成
+// 结果页的播放：有音频 URL 就放音频，没有则退回浏览器语音合成。
+// 两个容易踩的点（issue #10）：
+//   ① 快速连点两条录音会「串音」——先 Common.stopAudio() 把上一条停掉再播新的；
+//   ② playUrl 的 Promise 被拒绝时以前没人接，播放失败在学生眼里毫无反应，这里给提示。
+function playResultUrl(url) {
+  return Common.playUrl(url).catch(() => {
+    Common.toast('音频播放失败，请检查网络后重试', 'warning');
+  });
+}
 document.querySelectorAll('[data-audio]').forEach(btn => {
   btn.addEventListener('click', () => {
+    Common.stopAudio();
     const url = btn.dataset.audio;
     if (url) {
       Common.playUrl(url, () => {
-        if (btn.dataset.thenAudio) Common.playUrl(btn.dataset.thenAudio);
-      });
+        if (btn.dataset.thenAudio) playResultUrl(btn.dataset.thenAudio);
+      }).catch(() => Common.toast('音频播放失败，请检查网络后重试', 'warning'));
     } else if (btn.dataset.say) {
       Common.speak(btn.dataset.say);
     } else {
