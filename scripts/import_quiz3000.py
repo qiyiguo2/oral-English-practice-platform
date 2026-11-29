@@ -23,9 +23,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from build_quiz3000_words import scan_package  # noqa: E402  同一套词形折叠规则，别写两份
-from init_db import BASE_DIR, QUIZ3000_WORDS, WORD3000_AUDIO_DIR  # noqa: E402
-
-DEFAULT_SOURCE = r"C:\Users\10420\Desktop\English\In-class RecitingQuiz3000-Std\In-class RecitingQuiz3000-Std"
+from init_db import QUIZ3000_WORDS, WORD3000_AUDIO_DIR  # noqa: E402
 
 
 def load_allowed():
@@ -38,9 +36,14 @@ def load_allowed():
 
 def main():
     parser = argparse.ArgumentParser(description="导入 Quiz3000 单词朗读音频")
-    parser.add_argument("--source", default=os.environ.get("QUIZ3000_DIR", DEFAULT_SOURCE))
+    # 源目录因机器而异，不再把作者本机的路径写进仓库；必须显式给 --source 或 QUIZ3000_DIR
+    parser.add_argument("--source", default=os.environ.get("QUIZ3000_DIR"),
+                        help="录音包目录；不写则读环境变量 QUIZ3000_DIR")
     parser.add_argument("--dry-run", action="store_true", help="只统计要复制多少文件，不写盘")
     args = parser.parse_args()
+
+    if not args.source:
+        parser.error("请用 --source 指定录音包目录，或设置环境变量 QUIZ3000_DIR")
 
     if not os.path.isdir(args.source):
         print("找不到录音包目录：", args.source)

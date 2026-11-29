@@ -46,10 +46,9 @@ sudo -u englishapp git clone https://github.com/your-org/oral-English-practice-p
 # 创建虚拟环境
 sudo -u englishapp python3 -m venv /opt/english-practice/venv
 
-# 安装依赖
+# 安装依赖（固定版本，gunicorn 也在里面，不用另外装）
 sudo -u englishapp /opt/english-practice/venv/bin/pip install --upgrade pip
 sudo -u englishapp /opt/english-practice/venv/bin/pip install -r /opt/english-practice/app/requirements.txt
-sudo -u englishapp /opt/english-practice/venv/bin/pip install gunicorn
 ```
 
 ### 2.3 配置环境变量
@@ -382,11 +381,33 @@ ep scripts/manage_invite.py users pku2026
 
 # 码泄露了：立刻失效，记录留着
 ep scripts/manage_invite.py revoke pku2026
+
+# 吊销错了：恢复启用（次数和使用记录都保持原样）
+ep scripts/manage_invite.py restore pku2026
+
+# 彻底删掉（连带使用记录，要输入 PURGE；脚本里加 --yes）
+ep scripts/manage_invite.py purge pku2026
 ```
 
 发码 / 换码 / 吊销都不用重启服务；只有改 `REGISTER_MODE` 要重启。
 
-### 5.5 管理员账户与音频维护
+### 5.5 清理孤儿录音
+
+练习中途关掉页面就上传了录音、但成绩没提交的那些文件，`practice_records` 里没有记录，
+以后不会被访问到。先看报告，确认后再删：
+
+```bash
+# 只报告：多少可清理、多少太新保留（默认 7 天内的不删，可能还没交卷）
+ep scripts/cleanup_recordings.py
+
+# 确认后真删
+ep scripts/cleanup_recordings.py --days 7 --delete
+```
+
+每个账号上传录音有配额（`RECORDING_MAX_FILES` / `RECORDING_MAX_MB`，见 env 模板），
+学生撞到 429 时让他清理旧练习；老师侧的清理就是这个脚本。
+
+### 5.6 管理员账户与音频维护
 
 网页管理入口是 `/admin`，只对 `users.is_admin = 1` 的账号开放；学生访问返回 403，
 `local` 模式没有管理员概念。第一次用先给老师账号授权：
@@ -416,7 +437,7 @@ ep scripts/manage_admin.py revoke teacher     # 不允许撤掉最后一个管�
 管理页是按 PC 端设计的（宽表格、文件选择、试听），手机能打开但不建议操作；页面顶部有提示。
 这两块目录（`static/audio/`、`data/audio-trash/`）不在 `backup.sh` 的范围内，见 5.2 的补充备份。
 
-### 5.6 班级管理
+### 5.7 班级管理
 
 第一次使用前跑一次 `ep scripts/init_db.py`，它会补建 `classes` / `class_members` 两张表
 （幂等，不动已有数据）。然后在管理页 `/admin/classes` 建班，或者直接访问这个地址。
@@ -434,7 +455,7 @@ ep scripts/manage_admin.py revoke teacher     # 不允许撤掉最后一个管�
 班级数据就在 `data/app.db` 里，`backup.sh` 已经覆盖。学生录音仍按原规则在
 `data/recordings/`，同样在备份范围内。
 
-### 5.7 清理测试数据
+### 5.8 清理测试数据
 
 仓库里**暂时没有**批量清理测试号和删除单个账号的脚本（这里以前引用的
 `scripts/cleanup_testdata.py`、`scripts/del_user.sh` 并不在仓库里）。

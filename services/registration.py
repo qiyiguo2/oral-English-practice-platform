@@ -25,7 +25,7 @@
 全局上限其实是配额的 2 倍，形同虚设；而按 IP 计数在这个部署里拿不到真 IP
 （nginx 反代后面 Werkzeug 看到的 remote_addr 全是 127.0.0.1，仓库里没装 ProxyFix）；
 更要紧的是「按目标计数」的锁闸本身就是个自我拒绝服务 —— 机器人自己撞满配额，
-全班就注册不上了。挡口令爆破靠的是口令的熵（默认 34 字母表 12 位 ≈ 61 bit），
+全班就注册不上了。挡口令爆破靠的是口令的熵（默认 31 字母表 12 位 ≈ 59 bit），
 不是靠计数器。真要对公网，把限速加在 nginx 那一层（`limit_req_zone` + `/register`）。
 
 关于明文存码
@@ -105,20 +105,24 @@ def ensure_schema(conn):
 
 CLOSED_HINT = "注册已经关闭，请联系任课老师开通账号"
 NOT_CONFIGURED_HINT = "老师还没有发放邀请码，注册暂未开放"
+EXHAUSTED_HINT = "邀请码已经全部用完，请联系任课老师再要一个"
 
 
 def state():
     """注册页要显示的状态。模板只读这里，不自己解析 config、也不自己查库。
 
-    `form_open` 把「闸门关着」和「闸门开着但一个码都没发」合并成同一个结论：
-    这两种情况下表单都毫无意义（提交上去必然被拒），所以干脆不收。
+    `form_open` 把「闸门关着」和「闸门开着但没有一个能用的码」合并成同一个结论：
+    这几种情况下表单都毫无意义（提交上去必然被拒），所以干脆不收。
+    「能用的码」要扣掉用完的和吊销的 —— 一次性码被用完后，页面必须跟着关上，
+    不然学生填完整张表才被告知码已失效（issue #11）。
     """
     current = mode()
-    codes = count_active() if current == "invite" else None
+    usable = count_active() if current == "invite" else None
+    total = count_any() if current == "invite" else 0
     if current == "closed":
         hint = CLOSED_HINT
-    elif current == "invite" and not codes:
-        hint = NOT_CONFIGURED_HINT
+    elif current == "invite" and not usable:
+        hint = EXHAUSTED_HINT if total else NOT_CONFIGURED_HINT
     else:
         hint = None
     return {
@@ -126,7 +130,7 @@ def state():
         "form_open": hint is None,
         "invite_required": current == "invite",
         "hint": hint,
-        "codes_configured": codes,
+        "codes_configured": usable,
     }
 
 
@@ -150,12 +154,22 @@ def _get_conn():
 
 
 def count_active():
-    """还有几个能用的码。0 就意味着注册页会显示「尚未开放」。"""
+    """还有几个能用的码（没吊销、也没用完）。0 就意味着注册页会显示「暂未开放」/「已用完」。"""
     conn = _get_conn()
     try:
         return conn.execute(
-            "SELECT COUNT(*) FROM invite_codes WHERE revoked_at IS NULL"
+            "SELECT COUNT(*) FROM invite_codes WHERE revoked_at IS NULL "
+            "AND (max_uses IS NULL OR use_count < max_uses)"
         ).fetchone()[0]
+    except sqlite3.OperationalError:
+        return 0
+
+
+def count_any():
+    """库里一共发过多少个码（含吊销、用完的），只用来区分提示语。"""
+    conn = _get_conn()
+    try:
+        return conn.execute("SELECT COUNT(*) FROM invite_codes").fetchone()[0]
     except sqlite3.OperationalError:
         return 0
 
@@ -220,25 +234,59 @@ def record(claim, user_id):
                  (claim["code_id"], user_id))
 
 
+def _exists_error(row):
+    if row["revoked_at"]:
+        return ("邀请码 %s 已存在，但已经吊销，刚才的参数没有生效。"
+                "要重新启用请用 `manage_invite.py restore %s`；"
+                "要彻底换掉请先 `purge` 再 `add`。" % (row["code"], row["code"]))
+    return ("邀请码 %s 已存在且有效，未做任何改动。"
+            "要改备注或次数请先 `purge`（会丢掉使用记录）再 `add`。" % row["code"])
+
+
 def add(code=None, note=None, max_uses=None, length=None):
-    """加一个码。不给 code 就生成一个随机码（推荐）。已存在则原样返回。"""
-    code = normalize(code) or new_code(length)
-    if not CODE_RE.match(code):
+    """加一个码。不给 code 就生成一个随机码（推荐）。
+
+    已存在的码不再「原样返回、假装成功」：吊销过的和还在用的分别报错，
+    免得把 `add pku2026 --max-uses 1` 的输出看成新参数生效了（issue #11）。
+    """
+    wanted = normalize(code)
+    if wanted and not CODE_RE.match(wanted):
         raise ValueError("邀请码只能是 3-64 位小写字母、数字或 . _ -，"
-                         "现有内容：%r（大写在入库前会被转成小写）" % code)
+                         "现有内容：%r（大写在入库前会被转成小写）" % wanted)
     if max_uses is not None:
         max_uses = int(max_uses)
         if max_uses < 1:
             raise ValueError("次数上限至少为 1；不限次数就不要传 --max-uses")
     conn = _get_conn()
     ensure_schema(conn)
-    try:
-        conn.execute("INSERT INTO invite_codes(code, note, max_uses) VALUES(?,?,?)",
-                     (code, note, max_uses))
-        conn.commit()
-    except sqlite3.IntegrityError:
-        conn.rollback()          # 撞了 invite_codes.code 的 UNIQUE：已经有人加过同一个码
-    return get(code)
+    # 指定了码就只试一次；随机生成时撞上已有记录（几乎不可能）换一个再来
+    for _ in range(1 if wanted else 5):
+        candidate = wanted or new_code(length)
+        try:
+            conn.execute("INSERT INTO invite_codes(code, note, max_uses) VALUES(?,?,?)",
+                         (candidate, note, max_uses))
+            conn.commit()
+            return get(candidate)
+        except sqlite3.IntegrityError:
+            conn.rollback()          # 撞了 invite_codes.code 的 UNIQUE
+            row = get(candidate)
+            if wanted:
+                raise ValueError(_exists_error(row) if row else "邀请码 %s 已存在" % candidate)
+    raise ValueError("连续生成的随机码都已存在，请重试，或用 `add <码>` 手动指定一个")
+
+
+def restore(code):
+    """把吊销的码重新启用（revoked_at 清空）。次数和使用记录都保持原样。"""
+    conn = _get_conn()
+    ensure_schema(conn)
+    row = get(code)
+    if not row:
+        raise ValueError("库里没有这个码：%s" % normalize(code))
+    if not row["revoked_at"]:
+        raise ValueError("邀请码 %s 没有被吊销，无需恢复" % row["code"])
+    conn.execute("UPDATE invite_codes SET revoked_at = NULL WHERE id = ?", (row["id"],))
+    conn.commit()
+    return get(row["code"])
 
 
 def get(code):
