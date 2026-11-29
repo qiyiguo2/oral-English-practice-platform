@@ -1,6 +1,9 @@
+import datetime
 import os
 import json
+import math
 import re
+import sqlite3
 import uuid
 from datetime import timedelta
 from urllib.parse import urlsplit
@@ -20,7 +23,15 @@ from flask import (
     session,
     url_for,
 )
-from services import auth, grading, practice, registration
+from services import (
+    auth,
+    audio_admin,
+    classes,
+    grading,
+    practice,
+    recordings as recording_files,
+    registration,
+)
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -53,7 +64,7 @@ app.config["SESSION_COOKIE_SECURE"] = config.SESSION_COOKIE_SECURE
 # 这是 issue #9 要求的第二道闸：配合 users.session_version，旧 cookie 既会过期、也能吊销。
 app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=config.SESSION_LIFETIME_DAYS)
 
-RECORDING_EXTENSIONS = {"webm", "ogg", "wav", "mp4", "m4a", "mp3", "mpeg"}
+RECORDING_EXTENSIONS = recording_files.EXTENSIONS
 
 # 近似音两种题型走各自的出题函数，回包结构完全一样
 VOWEL_BUILDERS = {
@@ -61,8 +72,7 @@ VOWEL_BUILDERS = {
     "sentence": practice.build_sentence_questions,
 }
 
-# 录音文件名一律由后端生成：u<用户 id>_<12 位十六进制>.<扩展名>
-RECORDING_NAME_RE = re.compile(r"^u(\d+)_[0-9a-f]{12}\.[A-Za-z0-9]{1,8}$")
+# 录音文件名规则在 services/recordings.py：清理孤儿录音的脚本要用同一份，见该文件注释。
 
 
 # ---------------------------------------------------------------- 工具
@@ -92,9 +102,7 @@ def recording_prefix():
 
 def recording_owner(filename):
     """从文件名里取出后端当初登记的归属 id；文件名不合规则返回 None。"""
-    name = str(filename or "").replace("\\", "/").rsplit("/", 1)[-1]
-    match = RECORDING_NAME_RE.match(name)
-    return int(match.group(1)) if match else None
+    return recording_files.owner(filename)
 
 
 def own_recording_path(rel_path, user_id):
@@ -124,9 +132,14 @@ def as_count(value, fallback):
     if value is None:
         raise ValueError("题目数量不能是 null")
     try:
-        number = int(float(value))
+        number = float(value)
     except (TypeError, ValueError):
         raise ValueError("题目数量必须是数字")
+    if not math.isfinite(number):
+        # JSON 里的 1e999 会被解析成 inf，int(inf) 抛的是 OverflowError —— 以前漏接，
+        # 一个 {"count": 1e999} 就能把出题接口打成 500（issue #11）。
+        raise ValueError("题目数量超出范围")
+    number = int(number)
     if number < 1:
         raise ValueError("题目数量至少为 1")
     return min(number, config.MAX_QUESTION_COUNT)
@@ -219,8 +232,15 @@ def practice_profile():
 def inject_user():
     # data_mode / local_mode 是给模板切文案和导航用的：本地模式的导航栏不该出现
     # 「登录 / 注册」，也不该出现「账号」这种会让人以为数据存到服务器上的词。
+    user = current_user()
+    # 学生导航里的「加入班级 / 我的班级」需要知道当前账号在不在班里。老师和管理页
+    # 不需要这条查询；老库还没跑 init_db 时表不存在，membership_for_user 会返回 None。
+    membership = None
+    if user and not user.get("is_admin") and not is_local():
+        membership = classes.membership_for_user(get_db(), user["id"])
     return {
-        "current_user": current_user(),
+        "current_user": user,
+        "my_class": membership,
         "nav_active": request.endpoint,
         "data_mode": config.APP_MODE,
         "local_mode": is_local(),
@@ -315,6 +335,76 @@ def api_login_required(view):
     return wrapped
 
 
+def admin_required(view):
+    """管理员专用：学生、未登录、以及本地模式一律进不来。
+
+    页面回 403 纯文本（和现有 errorhandler 一致），/admin/api/ 下的接口回 JSON，
+    前端 admin.js 靠 status 和 error 字段显示原因。本地模式没有账号体系，
+    也就没有「管理员」这回事，直接 403，不给它留一个绕过登录的后门。
+    """
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        is_api = request.path.startswith("/admin/api/")
+        if is_local():
+            if is_api:
+                return jsonify({"error": "本地模式没有管理员账户（权限只在 server 模式下有效）"}), 403
+            abort(403)
+        user = current_user()
+        if not user:
+            if is_api:
+                return jsonify({"error": "请先登录"}), 401
+            return redirect(url_for("login", next=request.path))
+        if not user.get("is_admin"):
+            if is_api:
+                return jsonify({"error": "需要管理员权限"}), 403
+            abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def student_required(view):
+    """学生页面：必须登录，且不是管理员。
+
+    本地模式没有账号，也没有班级，退回首页；老师账号不需要加入班级，
+    直接去 /admin/classes 管班。未登录仍然带 next 去登录页。
+    """
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if is_local():
+            return redirect(url_for("index"))
+        user = current_user()
+        if not user:
+            return redirect(url_for("login", next=request.path))
+        if user.get("is_admin"):
+            return redirect(url_for("admin_classes"))
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def admin_payload():
+    """管理员接口同时接受 JSON（admin.js）和普通表单（curl 调试）。"""
+    if request.is_json:
+        data = request.get_json(silent=True)
+        return data if isinstance(data, dict) else {}
+    return request.form.to_dict()
+
+
+def admin_error(exc):
+    payload = {"error": str(exc)}
+    if exc.suggestions:
+        payload["suggestions"] = exc.suggestions
+    if exc.needs_force:
+        payload["needs_force"] = True
+    return jsonify(payload), exc.status
+
+
+def admin_context(active=None):
+    """管理页共用的顶部选项卡数据：所有近似音组 + 当前高亮项。"""
+    return {"admin_groups": audio_admin.list_groups(get_db()), "admin_active": active}
+
+
 def local_mode_refuse(what):
     """本地模式下把写数据的接口挡回去。
 
@@ -345,8 +435,32 @@ def audio_url(rel_path):
     return "/" + rel
 
 
+# 管理员模板要直接对数据库里的一条路径调 audio_url；普通练习页是后端预先算好
+# item["audio_url"] 再交给模板，没有这个全局函数。
+app.jinja_env.globals["audio_url"] = audio_url
+
+
 def json_body():
-    return request.get_json(silent=True) or {}
+    """请求体解析成 dict：空 body 当 {}，不是 JSON 对象（数组、字符串、数字）一律 400。
+
+    以前这里 `or {}` 只挡住了 None；请求体是 JSON 数组时返回的就是 list，
+    下一行 data.get(...) 直接 AttributeError —— 一个 curl 就能打出的 500（issue #11）。
+    """
+    data = request.get_json(silent=True)
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise BadRequest("请求体必须是 JSON 对象")
+    return data
+
+
+class BadRequest(ValueError):
+    """接口入参不合法，由下面的 errorhandler 统一转成 400 JSON。"""
+
+
+@app.errorhandler(BadRequest)
+def bad_request(exc):
+    return jsonify({"error": str(exc)}), 400
 
 
 # ---------------------------------------------------------------- 错误页
@@ -523,7 +637,7 @@ def practice_vowel():
         modes=practice.VOWEL_MODES,
         defaults={
             "count": practice_profile()["default_count"],
-            "time_limit": practice_profile()["time_limit"],
+            "time_limit": time_limit_value(practice_profile()),
             # 没有 voice：近似音每题随机抽男声/女声，账号里的旧设置不再参与出题
         },
     )
@@ -532,6 +646,18 @@ def practice_vowel():
 def _fmt_seconds(value):
     """输入框里的数：5.0 写成 5、1.50 写成 1.5。挂一串 .0 既难看也更占地方。"""
     return f"{round(float(value), 2):g}"
+
+
+def time_limit_value(user):
+    """近似音每题限时在输入框里该显示几秒（夹到 1–30）。
+
+    老账号可能存着 0.2 这种低于现在下限的值：直接原样渲染的话，输入框的 value
+    小于 min，浏览器会拦下整张设置表单，学生怎么点保存都没反应。所以显示前先夹。
+    """
+    try:
+        return max(1, min(30, float(user["time_limit"])))
+    except (KeyError, TypeError, ValueError):
+        return config.DEFAULT_TIME_LIMIT
 
 
 def rhythm_defaults(user=None):
@@ -655,6 +781,7 @@ def settings():
             message = f"保存失败：{exc}"
         refresh_current_user()
     user = auth.get_user(current_user()["id"])
+    user["time_limit"] = time_limit_value(user)     # 老账号的 0.2 显示成 1，理由见 time_limit_value
     return render_template("settings.html", user=user, message=message,
                            rhythm=rhythm_defaults(user),
                            overlap=overlap_default(user))
@@ -712,6 +839,363 @@ def help_page():
     return render_template("help.html", word_count=word_count)
 
 
+# ---------------------------------------------------------------- 管理员控制台
+#
+# 入口只在登录用户的 is_admin=1 时出现（templates/base.html），所有 /admin 路由
+# 都挂 @admin_required：学生即使猜到 URL 也只拿到 403。权限的授予/收回走
+# scripts/manage_admin.py，不在网页上开放 —— 老师账号本身就是从命令行建出来的。
+
+@app.get("/admin")
+@admin_required
+def admin_home():
+    db = get_db()
+    q = (request.args.get("q") or "").strip()
+    return render_template(
+        "admin/home.html",
+        q=q,
+        search=audio_admin.search_audio(db, q) if q else None,
+        stats=audio_admin.word_stats(db),
+        **admin_context(),
+    )
+
+
+@app.get("/admin/vowel/<group_key>")
+@admin_required
+def admin_vowel_group(group_key):
+    db = get_db()
+    try:
+        group = audio_admin.require_group(db, group_key)
+    except audio_admin.AdminAudioError:
+        abort(404)
+
+    items = db.execute(
+        "SELECT * FROM vowel_items WHERE group_id = ? ORDER BY item_no, option_no",
+        (group["id"],),
+    ).fetchall()
+    pairs = {}
+    choices = []
+    for row in items:
+        pairs.setdefault(row["item_no"], {})[row["option_no"]] = row
+        choices.append({
+            "item_no": row["item_no"],
+            "option_no": row["option_no"],
+            "word": row["word"],
+            "label": "第 %d 组 · 选项 %d · %s" % (row["item_no"], row["option_no"], row["word"]),
+        })
+    item_nos = sorted(pairs)
+    sentences = db.execute(
+        "SELECT * FROM sentence_items WHERE group_id = ? ORDER BY item_no, option_no",
+        (group["id"],),
+    ).fetchall()
+    return render_template(
+        "admin/vowel_group.html",
+        group=group,
+        pairs=pairs,
+        item_nos=item_nos,
+        sentence_rows=sentences,
+        item_choices=choices,
+        next_item=(item_nos[-1] + 1) if item_nos else 1,
+        **admin_context(active=group["group_key"]),
+    )
+
+
+@app.get("/admin/words")
+@admin_required
+def admin_words():
+    db = get_db()
+    q = (request.args.get("q") or "").strip()
+    try:
+        page = int(request.args.get("page", 1))
+    except (TypeError, ValueError):
+        page = 1
+    page = max(1, page)
+    size = 50
+    where, params = "", []
+    if q:
+        where = "WHERE word LIKE ? OR COALESCE(meaning_cn, '') LIKE ?"
+        params = ["%" + q + "%", "%" + q + "%"]
+    total = db.execute("SELECT COUNT(*) AS c FROM words " + where, params).fetchone()["c"]
+    pages = max(1, (total + size - 1) // size)
+    page = min(page, pages)
+    words = db.execute(
+        "SELECT id, word, phonetic, meaning_cn, audio_path, audio_f, audio_m, category "
+        "FROM words " + where + " ORDER BY word LIMIT ? OFFSET ?",
+        params + [size, (page - 1) * size],
+    ).fetchall()
+    return render_template(
+        "admin/words.html",
+        q=q, words=words, page=page, pages=pages, total=total, size=size,
+        **admin_context(active="words"),
+    )
+
+
+def _admin_audio_upload(file_field="audio"):
+    file = request.files.get(file_field)
+    if file is None or not (file.filename or "").strip():
+        raise audio_admin.AdminAudioError("请选择一个音频文件（.wav 或 .mp3）")
+    return file
+
+
+@app.post("/admin/api/groups")
+@admin_required
+def admin_create_group():
+    form = request.form
+    try:
+        created = audio_admin.create_group(
+            get_db(), form.get("group_key"), form.get("label"), form.get("description"))
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    return jsonify({
+        "ok": True,
+        "group_key": created["group_key"],
+        "url": url_for("admin_vowel_group", group_key=created["group_key"]),
+    })
+
+
+@app.post("/admin/api/groups/<group_key>/delete")
+@admin_required
+def admin_delete_group(group_key):
+    try:
+        audio_admin.delete_group(get_db(), group_key)
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    return jsonify({"ok": True, "redirect": url_for("admin_home")})
+
+
+@app.post("/admin/api/vowel/audio")
+@admin_required
+def admin_upload_vowel_audio():
+    form = request.form
+    try:
+        result = audio_admin.add_item_audio(
+            get_db(),
+            form.get("group_key"),
+            form.get("item_no"),
+            form.get("option_no"),
+            form.get("word"),
+            _admin_audio_upload(),
+            kind=(form.get("kind") or "word").strip(),
+            sentence=form.get("sentence", ""),
+            force=(form.get("force") or "").lower() in ("1", "true", "on", "yes"),
+        )
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    result["url"] = audio_url(result["path"])
+    return jsonify(dict(ok=True, **result))
+
+
+@app.post("/admin/api/vowel/audio/delete")
+@admin_required
+def admin_delete_vowel_audio():
+    data = admin_payload()
+    try:
+        result = audio_admin.delete_item_audio(
+            get_db(), data.get("group_key"), data.get("kind", "word"),
+            data.get("item_no"), data.get("option_no"), data.get("voice"))
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    return jsonify(dict(ok=True, **result))
+
+
+@app.post("/admin/api/words/<int:word_id>/audio")
+@admin_required
+def admin_upload_word_audio(word_id):
+    try:
+        result = audio_admin.add_word_audio(
+            get_db(), word_id, _admin_audio_upload(),
+            force=(request.form.get("force") or "").lower() in ("1", "true", "on", "yes"))
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    result["url"] = audio_url(result["path"])
+    return jsonify(dict(ok=True, **result))
+
+
+@app.post("/admin/api/words/<int:word_id>/audio/delete")
+@admin_required
+def admin_delete_word_audio(word_id):
+    data = admin_payload()
+    try:
+        result = audio_admin.delete_word_audio(get_db(), word_id, data.get("slot"))
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    return jsonify(dict(ok=True, **result))
+
+
+@app.post("/admin/api/words/<int:word_id>/meaning")
+@admin_required
+def admin_update_word_meaning(word_id):
+    data = admin_payload()
+    try:
+        result = audio_admin.update_word_meaning(get_db(), word_id, data.get("meaning_cn"))
+    except audio_admin.AdminAudioError as exc:
+        return admin_error(exc)
+    return jsonify(dict(ok=True, **result))
+
+
+# ------------------------------------------------------------------ 班级管理
+# 老师侧：建班（同一个事务里生成班级邀请码）、班级名单与成绩、学生个人主页。
+# 学生侧：拿班级邀请码注册后，首页出现「加入班级」，补全姓名/学号/座位/院系
+# 才真正进班；进班后导航变成「我的班级」。
+
+@app.route("/admin/classes", methods=["GET", "POST"])
+@admin_required
+def admin_classes():
+    db = get_db()
+    form = {
+        "name": "",
+        "max_students": classes.DEFAULT_CLASS_SIZE,
+        "start_date": "",
+        "end_date": "",
+    }
+    error = None
+    if request.method == "POST":
+        form = {key: (request.form.get(key) or "").strip() for key in form}
+        try:
+            created = classes.create_class(
+                db,
+                form["name"],
+                form["max_students"],
+                form["start_date"],
+                form["end_date"],
+                created_by=current_user()["id"],
+            )
+        except classes.ClassError as exc:
+            error = str(exc)
+        else:
+            return redirect(url_for("admin_class_detail", class_id=created["id"]))
+
+    # 老库没跑 init_db 时 classes 表还不存在：给出明确提示，而不是 500。
+    schema_missing = False
+    try:
+        rows = classes.list_classes(db)
+    except sqlite3.OperationalError:
+        rows = []
+        schema_missing = True
+    return render_template(
+        "classes/teacher_list.html",
+        class_rows=rows,
+        form=form,
+        error=error,
+        schema_missing=schema_missing,
+        today=datetime.date.today().isoformat(),
+        **admin_context(active="classes"),
+    )
+
+
+@app.get("/admin/classes/<int:class_id>")
+@admin_required
+def admin_class_detail(class_id):
+    db = get_db()
+    try:
+        summary = classes.class_summary(db, class_id)
+        roster = classes.class_roster(db, class_id)
+    except classes.ClassError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_classes"))
+    return render_template(
+        "classes/teacher_detail.html",
+        cls=summary,
+        roster=roster,
+        **admin_context(active="classes"),
+    )
+
+
+@app.post("/admin/classes/<int:class_id>/delete")
+@admin_required
+def admin_delete_class(class_id):
+    try:
+        classes.delete_class(get_db(), class_id)
+    except classes.ClassError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_classes"))
+    return redirect(url_for("admin_classes"))
+
+
+@app.get("/admin/classes/<int:class_id>/students/<int:member_id>")
+@admin_required
+def admin_class_student(class_id, member_id):
+    db = get_db()
+    try:
+        summary = classes.class_summary(db, class_id)
+        profile = classes.student_profile(db, class_id, member_id)
+    except classes.ClassError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_classes"))
+    return render_template(
+        "classes/student_profile.html",
+        cls=summary,
+        profile=profile,
+        **admin_context(active="classes"),
+    )
+
+
+@app.route("/join-class", methods=["GET", "POST"])
+@student_required
+def join_class():
+    db = get_db()
+    user = current_user()
+    if classes.membership_for_user(db, user["id"]):
+        return redirect(url_for("my_class"))
+
+    pending = classes.pending_class_for_user(db, user["id"])
+    form = {"full_name": "", "student_no": "", "seat_no": "", "department": ""}
+    error = None
+    status = 200
+    if request.method == "POST":
+        form = {key: (request.form.get(key) or "").strip() for key in form}
+        if not pending:
+            error = "没有找到与你账号关联的班级，请联系任课老师核对邀请码"
+            status = 400
+        else:
+            try:
+                classes.join_class(
+                    db, pending["id"], user["id"],
+                    form["full_name"], form["student_no"],
+                    form["seat_no"], form["department"],
+                )
+            except classes.ClassError as exc:
+                error = str(exc)
+                status = exc.status
+            else:
+                return redirect(url_for("my_class"))
+    return render_template(
+        "classes/student_join.html", pending=pending, form=form, error=error), status
+
+
+@app.get("/my-class")
+@student_required
+def my_class():
+    db = get_db()
+    membership = classes.membership_for_user(db, current_user()["id"])
+    if not membership:
+        return redirect(url_for("join_class"))
+    try:
+        profile = classes.student_profile(db, membership["class_id"], membership["id"])
+    except classes.ClassError as exc:
+        abort(exc.status)
+    return render_template(
+        "classes/student_home.html", membership=membership, profile=profile)
+
+
+@app.get("/admin/homework")
+@admin_required
+def admin_homework():
+    return render_template(
+        "admin/placeholder.html",
+        section="作业布置",
+        issue="issue #16",
+        planned=[
+            "新建作业：名称、起止日期、固定练习类型与参数、尝试次数上下限",
+            "学生首页「你有作业待完成」与按截止日期排序的作业列表",
+            "老师侧完成人数、平均分、达标人数、逐人逐次作答与 Excel 导出",
+        ],
+        **admin_context(),
+    )
+
+
 @app.route("/result/<int:session_id>")
 @login_required
 def result_page(session_id):
@@ -742,6 +1226,15 @@ def result_page(session_id):
         item["recording_url"] = audio_url(rec["recording_path"]) or ""
         # Jinja 会把 None 渲染成字符串 "None"，模板里的 if (url) 判断会被骗过
         item["audio_url"] = item.get("audio_url") or ""
+        if item.get("type") == "vowel":
+            # 对比听（issue #14）：两个选项各挑同一发音人的音频；本次播的那条
+            # 也一并标出来。audio_urls 是 2026-11-29 之后存的快照才有的字段，
+            # 老会话只有 audio_url，模板里那条「再听一遍」就是给它们留的。
+            voice = item.get("voice") or ""
+            for opt in item.get("options") or []:
+                urls = opt.get("audio_urls") or {}
+                opt["play_url"] = urls.get(voice) or urls.get("f") or urls.get("m") or ""
+            item["compare_urls"] = [opt["play_url"] for opt in item.get("options") or []]
         items.append(item)
 
     try:
@@ -781,6 +1274,16 @@ def api_vowel_questions():
     for q in questions:
         q["audio_url"] = audio_url(q["audio"])
         q.pop("audio", None)
+        # 两个选项各自的音频（同一发音人）转成 URL 存进快照，供结果页对比听。
+        # server 模式下发前会再删掉：作答前把两份候选音频都递到学生手里，
+        # 等于让人拿播放的那条去和它们比对，把听力题变成计算题（见下面 replace 那步）。
+        for opt in q.get("options") or []:
+            urls = {g: audio_url(opt.get("audio_" + g))
+                    for g in practice.VOWEL_VOICES if opt.get("audio_" + g)}
+            opt.pop("audio_f", None)
+            opt.pop("audio_m", None)
+            if urls:
+                opt["audio_urls"] = urls
     refused = register_questions(
         data, ("vowel",), [grading.snapshot_vowel(q, mode) for q in questions])
     if refused:
@@ -792,6 +1295,8 @@ def api_vowel_questions():
         for q in questions:
             q.pop("answer", None)
             q["audio_url"] = url_for("practice_audio", session_id=sid, seq=q["seq"])
+            for opt in q.get("options") or []:
+                opt.pop("audio_urls", None)
     return jsonify({
         "questions": questions,
         "mode": mode,
@@ -880,7 +1385,7 @@ def _owned_open_session(session_id):
     """当前用户名下、还没交卷的会话；找不到返回 None。"""
     try:
         sid = int(session_id)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return get_db().execute(
         "SELECT id, practice_type, finished, questions_json FROM practice_sessions "
@@ -966,7 +1471,7 @@ def api_vowel_answer():
     data = json_body()
     try:
         seq = int(data.get("seq"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return jsonify({"error": "题号不是数字"}), 400
     row, question = _issued_question(data.get("session_id"), seq)
     if not row:
@@ -1010,7 +1515,10 @@ def api_finish_session():
     if is_local():
         return local_mode_refuse("practice_finish")
     data = json_body()
-    session_id = data.get("session_id")
+    try:
+        session_id = int(data.get("session_id"))
+    except (TypeError, ValueError, OverflowError):
+        return jsonify({"error": "session_id 必须是整数"}), 400
     records = data.get("records")
     uid = current_user()["id"]
 
@@ -1041,7 +1549,7 @@ def api_finish_session():
             return jsonify({"error": f"第 {index} 条记录格式不正确"}), 400
         try:
             seq = int(rec.get("seq", index))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return jsonify({"error": f"第 {index} 条记录的题号不是数字"}), 400
         if seq not in issued:
             return jsonify({"error": f"第 {index} 条记录的题号 {seq} 不在这场练习里"}), 400
@@ -1126,9 +1634,21 @@ def api_upload_recording():
     if ext not in RECORDING_EXTENSIONS:
         ext = "webm"
 
+    # 按账号的磁盘配额（issue #11）：练习中途就落盘，未交卷的录音也占空间，
+    # 不设上限的长期结果是一个人能把整块盘写满。
+    uid = current_user()["id"]
+    used_files, used_bytes = recording_files.usage(recording_dir(), uid)
+    if used_files >= config.RECORDING_MAX_FILES:
+        return jsonify({"error": f"这个账号的录音已经存满（上限 {config.RECORDING_MAX_FILES} 条）。"
+                                 "请删掉不需要的旧练习，或联系任课老师清理"}), 429
+    max_bytes = int(config.RECORDING_MAX_MB * 1024 * 1024)
+    if used_bytes + max(0, request.content_length or 0) > max_bytes:
+        return jsonify({"error": f"这个账号的录音已占满 {config.RECORDING_MAX_MB:g} MB 配额。"
+                                 "请删掉不需要的旧练习，或联系任课老师清理"}), 429
+
     rel_dir = recording_prefix()
     os.makedirs(recording_dir(), exist_ok=True)
-    name = f"u{current_user()['id']}_{uuid.uuid4().hex[:12]}.{ext}"
+    name = f"u{uid}_{uuid.uuid4().hex[:12]}.{ext}"
     file.save(os.path.join(recording_dir(), name))
     return jsonify({"path": f"{rel_dir}/{name}", "url": url_for("recordings", filename=name)})
 
@@ -1171,6 +1691,32 @@ def api_me():
         "nickname": user["nickname"],
         "settings": settings_payload(user),
     })
+
+
+@app.post("/api/invite/check")
+def api_invite_check():
+    """注册页的即时校验：这个码现在还能不能用。
+
+    公开接口（注册页本来就没有登录态）；只回「可用 / 不可用 + 一句给人看的话」，
+    不告诉是「不存在」还是「被吊销」—— 和注册时的口径一致，也不给猜码的人
+    额外信息。码的熵（默认约 59 bit）才是挡爆破的东西，不靠这里限流。
+    """
+    data = json_body()
+    code = data.get("code")
+    if not isinstance(code, str):
+        return jsonify({"error": "code 必须是字符串"}), 400
+    current = registration.mode()
+    if current == "closed":
+        return jsonify({"ok": False, "mode": current, "message": registration.CLOSED_HINT})
+    if current == "open":
+        return jsonify({"ok": True, "mode": current, "message": "当前不需要邀请码"})
+    if not code.strip():
+        return jsonify({"ok": False, "mode": current, "message": "请输入邀请码"})
+    try:
+        registration.check(code)
+    except registration.RegistrationError as exc:
+        return jsonify({"ok": False, "mode": current, "message": str(exc)})
+    return jsonify({"ok": True, "mode": current, "message": "邀请码可用"})
 
 
 if __name__ == "__main__":

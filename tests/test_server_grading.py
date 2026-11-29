@@ -144,6 +144,28 @@ class TestVowelGrading(GradingTestCase):
         self.assertEqual([o["word"] for o in stored["options"]], [o["word"] for o in q["options"]])
         self.assertEqual(self.alice.get(f"/result/{sid}").status_code, 200)
 
+    def test_review_offers_both_option_recordings(self):
+        """issue #14：回顾里两个选项都能单听，本次播放的那条要标出来。"""
+        sid = self.new_session("vowel")
+        questions = self.vowel_questions(sid, count=2)
+        # 作答前不把两个选项的音频一起递给学生：拿播放中的那条去比对就能绕过听力
+        for q in questions:
+            for opt in q["options"]:
+                self.assertNotIn("audio_urls", opt)
+        snapshot = json.loads(self.query(
+            "SELECT questions_json FROM practice_sessions WHERE id = ?", sid)[0][0])
+        for q in snapshot:
+            for opt in q["options"]:
+                self.assertTrue(opt.get("audio_urls"), opt)
+                self.assertIn(q["voice"], opt["audio_urls"])
+
+        self.finish(sid, [{"seq": q["seq"], "user_answer": q["answer"]} for q in questions])
+        html = self.alice.get(f"/result/{sid}").get_data().decode()
+        self.assertIn("本次播放的录音", html)
+        self.assertIn("依次对比两项", html)
+        self.assertIn("audio/sheep.", html)
+        self.assertIn("audio/ship.", html)
+
 
 class TestWordGrading(GradingTestCase):
 

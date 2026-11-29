@@ -73,22 +73,49 @@
 
   function renderVowel(item) {
     const options = item.question.options || [];
-    const played = options.find(opt => opt.index === item.question.answer) || {};
     const isSentence = item.question.mode === "sentence";
-    const cards = options.map(opt => `
+    const voice = item.question.voice || "";
+    // 每题两个选项各自的音频（2026-11-29 之后的记录才有 audio_urls；老记录退回
+    // 只重播本次播放的那条）。同一发音人对比才公平，所以先按本题 voice 找。
+    const urlOf = opt => {
+      const urls = opt.audio_urls || {};
+      return urls[voice] || urls.f || urls.m ||
+        (opt.index === item.question.answer ? (item.question.audio_url || "") : "");
+    };
+    const cards = options.map(opt => {
+      const url = urlOf(opt);
+      const isPlayed = opt.index === item.question.answer;
+      const play = url
+        ? `<button class="btn btn-sm mt-2 ${isPlayed ? "btn-success" : "btn-outline-primary"}"
+                   data-audio="${esc(url)}"><i class="bi bi-play-fill"></i>${
+             isPlayed ? "本次播放的录音" : `听 ${esc(opt.index)} 号（对比）`}</button>`
+        : "";
+      return `
       <div class="col-6">
-        <div class="border rounded p-3 text-center ${opt.index === item.question.answer
-          ? "border-success bg-success-subtle" : ""}">
+        <div class="border rounded p-3 text-center ${isPlayed ? "border-success bg-success-subtle" : ""}">
           <div class="text-muted small">编号 ${esc(opt.index)}</div>
           <div class="fs-4 fw-bold">${esc(opt.word)}</div>
           ${opt.sentence ? `<div class="small text-body-secondary mt-1">${esc(opt.sentence)}</div>` : ""}
-          ${opt.index === item.question.answer
-            ? `<div class="small text-success mt-1">${isSentence ? "实际播的是这句" : "实际播放的是这个"}</div>`
-            : ""}
+          ${isPlayed ? `<div class="small text-success mt-1">${
+            isSentence ? "实际播的是这句" : "实际播放的是这个"}</div>` : ""}
+          ${play}
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
 
-    const voice = item.question.voice
+    const urls = options.map(urlOf);
+    const compare = urls.length > 1 && urls[0] && urls[1]
+      ? `<button class="btn btn-sm btn-outline-success me-2" data-audio="${esc(urls[0])}"
+                 data-then-audio="${esc(urls[1])}">
+           <i class="bi bi-sort-down me-1"></i>依次对比两项</button>`
+      : "";
+    // 老记录没有分项音频，保留原来那个「再听一遍」按钮，免得回看功能对旧数据消失
+    const hasOptionAudio = options.some(opt => opt.audio_urls && Object.keys(opt.audio_urls).length);
+    const replay = hasOptionAudio ? "" :
+      `<button class="btn btn-sm btn-outline-primary" data-audio="${esc(item.question.audio_url || "")}">
+         <i class="bi bi-volume-up me-1"></i>${isSentence ? "再听一遍句子" : "再听一遍"}</button>`;
+
+    const voiceLabel = item.question.voice
       ? `<span class="small text-muted ms-1">${item.question.voice === "f" ? "女声" : "男声"}（每题随机）</span>` : "";
 
     return `
@@ -96,9 +123,7 @@
       <p class="mb-1">你的选择：<strong>${item.user_answer === null || item.user_answer === ""
         ? "无回答" : esc(item.user_answer)}</strong>
         · 正确答案：<strong>${esc(item.question.answer)}</strong></p>
-      <button class="btn btn-sm btn-outline-primary" data-audio="${esc(item.question.audio_url || "")}">
-        <i class="bi bi-volume-up me-1"></i>${isSentence ? "再听一遍句子" : "再听一遍"}
-      </button>${voice}`;
+      <div class="d-flex flex-wrap gap-2 align-items-center">${compare}${replay}${voiceLabel}</div>`;
   }
 
   function renderWordRound(item) {
@@ -213,6 +238,8 @@
   function bindPlayback() {
     document.querySelectorAll("[data-audio],[data-local-key]").forEach(button => {
       button.addEventListener("click", async () => {
+        // 先停掉正在播的那条：快速连点两个按钮时，旧音频不会盖在新音频上（issue #10）
+        Common.stopAudio();
         const key = button.dataset.localKey || "";
         let url = button.dataset.audio || "";
         if (key) {
@@ -230,11 +257,14 @@
         }
         try {
           await Common.playUrl(url, () => {
-            if (button.dataset.thenAudio) Common.playUrl(button.dataset.thenAudio);
+            if (button.dataset.thenAudio) {
+              Common.playUrl(button.dataset.thenAudio)
+                .catch(() => Common.toast("音频播放失败，请重试", "warning"));
+            }
           });
         } catch (err) {
           if (button.dataset.say) Common.speak(button.dataset.say);
-          else Common.toast("音频播放失败", "warning");
+          else Common.toast("音频播放失败，请检查网络或设备音量后重试", "warning");
         }
       });
     });
