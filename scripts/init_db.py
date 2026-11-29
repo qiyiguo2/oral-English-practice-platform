@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT    UNIQUE NOT NULL,
     password_hash TEXT    NOT NULL,
     nickname      TEXT,
+    is_admin      INTEGER NOT NULL DEFAULT 0,    -- 1 = 老师/管理员（/admin 下的页面与接口都认这一列）
     default_count INTEGER NOT NULL DEFAULT 20,   -- 默认练习题量
     time_limit    REAL    NOT NULL DEFAULT 1,    -- 近似音每题限时秒数
     voice         TEXT    NOT NULL DEFAULT 'f',  -- f=女声 m=男声（历史列，近似音已改为每题随机）
@@ -821,6 +822,19 @@ def migrate_users_rhythm_columns(conn):
             print("已为 users 表补上 %s 列" % name)
 
 
+def migrate_users_admin_column(conn):
+    """给老库的 users 表补上 is_admin（管理员/老师标记）。
+
+    和上面四个练习参数列一样，CREATE TABLE IF NOT EXISTS 不会给已经存在的表补列。
+    默认 0：老库里的学生、老师升级后都还是普通账号，要执行 scripts/manage_admin.py
+    grant <用户名> 才会拿到 /admin 的入口。
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "is_admin" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        print("已为 users 表补上 is_admin 列")
+
+
 def migrate_sessions_questions_column(conn):
     """给老库的 practice_sessions 补上 questions_json（后端判分用的出题快照）。
 
@@ -897,6 +911,8 @@ def init_db(reset=False):
     migrate_words_voice_columns(conn)
     # users 表那四个「练习默认参数」列同理：老库只有 CREATE TABLE IF NOT EXISTS 挡着，不会补
     migrate_users_rhythm_columns(conn)
+    # 管理员标记：老库补列后才能用 scripts/manage_admin.py grant 开 /admin
+    migrate_users_admin_column(conn)
     # 后端判分要的出题快照列，同样只能靠 ALTER 给老库补上
     migrate_sessions_questions_column(conn)
 

@@ -336,6 +336,18 @@ sudo KEEP_DAYS=30 /opt/english-practice/app/scripts/backup.sh /mnt/nas/english-p
 
 录音每天是整份打包，录音多了以后备份目录会按「录音总量 × 保留天数」增长，留意磁盘。
 
+`static/audio/` 下的教材音频和老师后来在管理页上传的音频**不在 backup.sh 的备份范围里**；
+`data/audio-trash/`（管理页删除音频的回收站）同样不在。这两块是老师那边唯一的素材，
+建议单独定期打包，例如：
+
+```bash
+sudo tar -czf /var/backups/english-practice/audio-$(date +%Y%m%d).tar.gz \
+    -C /opt/english-practice/app/static audio \
+    -C /opt/english-practice/app/data audio-trash
+```
+
+（`audio-trash` 目录可能不存在，按需去掉。音频体积大，按学期/教材版本留即可，不必每天全量。）
+
 ### 5.3 查看日志
 
 ```bash
@@ -373,7 +385,37 @@ ep scripts/manage_invite.py revoke pku2026
 
 发码 / 换码 / 吊销都不用重启服务；只有改 `REGISTER_MODE` 要重启。
 
-### 5.5 清理测试数据
+### 5.5 管理员账户与音频维护
+
+网页管理入口是 `/admin`，只对 `users.is_admin = 1` 的账号开放；学生访问返回 403，
+`local` 模式没有管理员概念。第一次用先给老师账号授权：
+
+```bash
+# 先确认账号已经注册过；用户名就是登录名
+ep scripts/manage_admin.py list
+ep scripts/manage_admin.py grant teacher
+ep scripts/manage_admin.py revoke teacher     # 不允许撤掉最后一个管理员
+```
+
+`manage_admin.py` 第一次运行会检查 `users` 表，缺 `is_admin` 列就自动补上；
+`init_db.py` 的迁移也会补同一列。改的是库里的标记，**不用重启服务**。
+
+管理页做三件事：
+
+- `/admin`：跨近似音单词 / 整句 / 词库的检索，新建和删除近似音组，词库入口与统计；
+- `/admin/vowel/<group_key>`：该组的单词音频（题号 × 选项 × 男女声）和句子音频，试听、上传、
+  删除；上传句子时同时写整句文本；
+- `/admin/words`：词库列表，搜索、改中文释义、按女声 / 男声 / 单轨上传试听删除。
+
+上传按平台命名约定落盘，单词拼错会被 409 拦下并给候选词；老师在页面上确认「仍然上传」后，
+服务端按正确词形改名保存，不会把拼错的文件名留在磁盘上。删除音频不真删，移到
+`data/audio-trash/<时间>/static/audio/...`，数据库里清空对应槽位；恢复时把文件挪回原路径，
+再在该页重新上传（或跑一次 `init_db.py` 扫描）。
+
+管理页是按 PC 端设计的（宽表格、文件选择、试听），手机能打开但不建议操作；页面顶部有提示。
+这两块目录（`static/audio/`、`data/audio-trash/`）不在 `backup.sh` 的范围内，见 5.2 的补充备份。
+
+### 5.6 清理测试数据
 
 仓库里**暂时没有**批量清理测试号和删除单个账号的脚本（这里以前引用的
 `scripts/cleanup_testdata.py`、`scripts/del_user.sh` 并不在仓库里）。
