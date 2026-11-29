@@ -321,6 +321,18 @@ sudo systemctl restart english-practice.service
 
 **注意**：不要跑 `scripts/init_db.py --reset`，那会删掉所有账号、练习记录和邀请码。
 
+如果服务账号没有 GitHub 凭据（云主机上常见），上面的 `git pull` 会报
+`Host key verification failed`。此时走镜像中转：在能连 GitHub 的账号下更新本地镜像
+`git -C /var/lib/git-mirrors/english-practice.git fetch origin`，再让服务账号从镜像取：
+
+```bash
+sudo -u englishapp git -C /opt/english-practice/app \
+    fetch /var/lib/git-mirrors/english-practice.git main:refs/remotes/origin/main
+sudo -u englishapp git -C /opt/english-practice/app merge --ff-only refs/remotes/origin/main
+```
+
+不要为了省这一步给服务账号配 GitHub 私钥 —— 镜像这层隔离是故意的。
+
 ### 5.2 备份数据库
 
 ```bash
@@ -411,14 +423,70 @@ ep scripts/cleanup_recordings.py --days 7 --delete
 ### 5.6 管理员账户与音频维护
 
 网页管理入口是 `/admin`，只对 `users.is_admin = 1` 的账号开放；学生访问返回 403，
-`local` 模式没有管理员概念。第一次用先给老师账号授权：
+`local` 模式没有管理员概念。站里没有单独的「老师」角色，提权就是改这一列；每个请求现查，
+**不用重启服务**。新加一个管理员，按注册通道能不能用分两种情况。
+
+#### 情况 A：注册通道可用（`REGISTER_MODE=invite` / `open`）
+
+先让账号存在，再提权：
 
 ```bash
-# 先确认账号已经注册过；用户名就是登录名
+# 1. 对方还没有账号：发一个一码一号的邀请码，把码和注册地址线下发给他
+ep scripts/manage_invite.py add --max-uses 1 --note "给某某老师"
+
+# 2. 他打开 https://<域名>/register 填码注册
+
+# 3. 确认账号已经出现，再升为管理员
 ep scripts/manage_admin.py list
-ep scripts/manage_admin.py grant teacher
-ep scripts/manage_admin.py revoke teacher     # 不允许撤掉最后一个管理员
+ep scripts/manage_admin.py grant <用户名>
+ep scripts/manage_admin.py list          # 再确认一次
 ```
+
+`grant` 只改已有账号，不会建号；用户名不存在会直接报错。收回权限用
+`ep scripts/manage_admin.py revoke <用户名>`，最后一个管理员不允许撤掉。
+发码的其它用法见 5.4；`REGISTER_MODE=closed` 时先改成 `invite` 并重启服务。
+
+#### 情况 B：没有注册通道（`closed`，或不想发码）
+
+刚从 `local` 切回 `server`、库里还没有可登录账号、又不想开放注册时，以服务账号直接写库建号。
+`password_hash` 必须用 `services.auth.hash_password()` 现算（werkzeug scrypt；**不要手拼
+`scrypt:...` 串**），`is_admin=1` 就是管理员：
+
+```bash
+ep - <<'PY'
+import db
+from services.auth import hash_password
+
+username = "newteacher"
+password = "换成一个临时强密码"
+nickname = "某老师"
+
+conn = db.connect(db.DB_PATH)
+with conn:
+    conn.execute(
+        "INSERT INTO users(username, password_hash, nickname, is_admin) VALUES(?,?,?,1)",
+        (username, hash_password(password), nickname),
+    )
+print(conn.execute(
+    "SELECT id, username, nickname, is_admin FROM users WHERE username=?",
+    (username,)).fetchone())
+PY
+```
+
+`ep` 的定义见 2.3：加载 `/etc/english-practice/env`、切到 `/opt/english-practice/app`、
+用 venv 里的 Python 执行，所以 `import db` 和库路径都能对上。没有 `ep` 时等价写法：
+
+```bash
+sudo -u englishapp bash -c 'set -a; . /etc/english-practice/env; set +a
+    cd /opt/english-practice/app && exec /opt/english-practice/venv/bin/python -' <<'PY'
+# 与上面相同的 Python 代码
+PY
+```
+
+建完把用户名和临时密码线下交给本人，让他登录 `/account` 改密码（改密会让其他设备上的
+旧登录立即失效）。密码至少 6 位：直接写库不过注册闸门的长度校验，但之后在 `/account`
+改密仍按这条规则。不要用 `UPDATE users SET password_hash=...` 重置已有账号的密码，
+那会绕开 `session_version` 的登录失效逻辑；重置密码也走 `/account`。
 
 `manage_admin.py` 第一次运行会检查 `users` 表，缺 `is_admin` 列就自动补上；
 `init_db.py` 的迁移也会补同一列。改的是库里的标记，**不用重启服务**。
