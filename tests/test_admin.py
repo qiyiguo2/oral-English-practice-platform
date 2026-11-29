@@ -148,10 +148,14 @@ class TestAdminPermission(AdminTestCase):
             self.assertEqual(api.status_code, 403)
             self.assertIn("本地模式", api.get_json()["error"])
 
-    def test_placeholders_are_admin_only(self):
+    def test_admin_sections_are_admin_only(self):
+        # 班级管理已经落地（issue #17）；作业布置还是 issue #16 的占位页。
+        classes_page = self.admin.get("/admin/classes").get_data(as_text=True)
+        self.assertIn("新建班级", classes_page)
+        homework_page = self.admin.get("/admin/homework").get_data(as_text=True)
+        self.assertIn("issue #16", homework_page)
         for url in ("/admin/classes", "/admin/homework"):
-            self.assertEqual(self.admin.get(url).status_code, 200)
-            self.assertIn("issue #1", self.admin.get(url).get_data(as_text=True))
+            self.assertEqual(self.student.get(url).status_code, 403)
 
 
 class TestGroupManagement(AdminTestCase):

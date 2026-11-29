@@ -80,6 +80,7 @@ db.py                 SQLite 连接
 services/auth.py      注册、登录、改密码、设置
 services/registration.py
                       注册闸门：邀请码的校验 / 占用 / 吊销，码存在数据库里不在配置里
+services/classes.py   班级与成员：建班发码、学生加入、名单成绩、删班（issue #17）
 services/practice.py  抽题（近似音对立对随机、乱序选项、单词每题随机抽男声/女声）
 services/audio_admin.py
                       管理员音频管理：新建/删除近似音组、上传/删除单词与句子音频、
@@ -90,6 +91,7 @@ scripts/manage_invite.py
 scripts/manage_admin.py
                       授予 / 收回管理员（老师）权限，列出现有管理员；第一次跑顺手补 is_admin 列
 scripts/admin.js      管理员页面的上传、删除、试听与「仍然上传」确认
+scripts/classes.js    班级页的复制邀请码（Clipboard API + execCommand 兜底）
 scripts/import_audio_package.py
                       把教材配套录音（3B 单词对立对 / 4A 句子对立词 / 3A 单词朗读）
                       复制进 static/audio，命名沿用平台约定，幂等可重跑
@@ -122,6 +124,7 @@ templates/result_local.html
 templates/local_data.html
                       本地模式的「我的数据」页，同样只是个壳
 templates/admin/      管理员页面：控制台、近似音组、词库
+templates/classes/    班级页面：老师建班/名单/学生主页，学生加入/我的班级
 templates/mode_notice.html
                       本地模式下有人访问 /login /register 时给的解释页
 static/css/style.css  自定义样式
@@ -234,8 +237,8 @@ python scripts/manage_admin.py revoke teacher     # 收回；不允许把最后�
 管理页按 issue #15 的验收点做：
 
 - **首页**（`/admin`）：检索框同时搜近似音单词、近似音整句和词库；新建近似音组；删除整组；
-  词库统计与入口；顶部有「建议在电脑上使用」提示。班级管理、作业布置两个入口先留了占位页，
-  等 #17 / #16 接上。
+  词库统计与入口；顶部有「建议在电脑上使用」提示。班级管理已经接上（见下一节），
+  作业布置入口仍是 issue #16 的占位页。
 - **近似音组页**（`/admin/vowel/<group_key>`）：单词音频按「题号 × 选项」列出男女声，可试听、
   上传、删除；句子音频单独一张表，上传时同时填整句文本。组分两种目录：
   `static/audio/vowel/<group_key>/` 与 `static/audio/sentence/<group_key>/`。
@@ -253,6 +256,30 @@ python scripts/manage_admin.py revoke teacher     # 收回；不允许把最后�
 对应槽位；要恢复就手工把文件挪回原路径，再重新上传/扫描。`backup.sh` 只备份数据库和
 录音，**不备份 `static/audio` 与 `data/audio-trash`**，音频是老师这边唯一的素材，务必另外
 留一份（见 `docs/deployment.md` 5.2）。
+
+## 班级管理（issue #17）
+
+老师在 `/admin/classes` 建班：填班级名称（如「2026秋美国英语语音与听说词汇2班」）、
+最大人数（默认 28）和课程起止日期。建班与生成班级邀请码在同一个事务里完成，邀请码的
+可用次数等于班级人数；`manage_invite.py list` 里这个码的备注会显示「班级：<名称>」。
+班级页按座位号列出学生、练习次数、平均正确率、作业总分和录音数，点学生进个人主页，
+看最近 30 场练习与累计作答题数。
+
+学生侧：注册时填的就是班级邀请码，登录后首页顶端出现「加入班级」。页面会提示
+「你即将加入「<班级名>」，请确认，如有误，请联系老师」，再填全名、学号、座位号
+（A~G 行 + 1~4 列，如 `D4`，小写提交也接受）和院系。加入成功后导航与首页的入口
+变成「我的班级」，里面能看到班级信息、自己的平均正确率、作业总分和最近练习。
+一个账号只能加入一个班；学号和座位号在班内唯一；满员后拒绝加入。这些判断都在
+`services/classes.py`，人数上限用带条件的 `INSERT` 兜住并发。
+
+成绩口径：平均正确率 = 所有已交卷练习的总正确数 / 总题数，不是各场正确率的简单平均；
+作业总分 = 每次作业的个人平均分之和。作业功能（issue #16）还没落库时，
+`practice_sessions` 里没有 `homework_id` 这一列，作业总分显示 0；#16 加上该列后
+这里会自动开始统计，不需要改班级页。
+
+删班只删班级和成员关系，同时把邀请码软吊销；学生账号、练习记录和录音都不动。
+老库升级要跑一次 `python scripts/init_db.py` 建出 `classes` / `class_members`
+（幂等，不会清数据）；没跑之前管理页会显示「数据库还没升级」的提示。
 
 ## 移动端
 
