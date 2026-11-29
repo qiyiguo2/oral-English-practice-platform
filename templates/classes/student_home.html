@@ -1,0 +1,100 @@
+{% extends "base.html" %}
+{% block title %}我的班级 · 英语词汇发音练习平台{% endblock %}
+
+{% block content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <h1 class="h4 mb-0"><i class="bi bi-people me-2"></i>我的班级</h1>
+  <span class="badge text-bg-success">已加入</span>
+</div>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <div class="d-flex flex-wrap align-items-start gap-2">
+      <div class="me-auto">
+        <h2 class="h5 mb-1">{{ membership.class_name }}</h2>
+        <div class="text-muted small">
+          <i class="bi bi-calendar3 me-1"></i>{{ membership.start_date }} ~ {{ membership.end_date }}
+          <span class="ms-3">
+            <i class="bi bi-person-badge me-1"></i>
+            任课老师 {{ membership.teacher_nickname or membership.teacher_username or '—' }}
+          </span>
+        </div>
+      </div>
+      <span class="badge text-bg-light border">座位 {{ membership.seat_no }}</span>
+    </div>
+
+    <hr>
+    <div class="row g-2 small">
+      <div class="col-md-4"><span class="text-muted">姓名：</span>{{ membership.full_name }}</div>
+      <div class="col-md-4"><span class="text-muted">学号：</span>{{ membership.student_no }}</div>
+      <div class="col-md-4"><span class="text-muted">院系：</span>{{ membership.department }}</div>
+    </div>
+    <div class="form-text mt-2">
+      信息有误请联系任课老师修改；一个账号只能加入一个班级。
+    </div>
+  </div>
+</div>
+
+<div class="row g-3 mb-4">
+  <div class="col-6 col-md-3">
+    <div class="stat-box">
+      <div class="value">
+        {% if profile.accuracy is none %}—{% else %}{{ '%.1f' | format(profile.accuracy) }}%{% endif %}
+      </div>
+      <div class="label">平均正确率</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="stat-box">
+      <div class="value">{{ '%.1f' | format(profile.homework_total) }}</div>
+      <div class="label">作业总分</div>
+    </div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="stat-box"><div class="value">{{ profile.session_count }}</div><div class="label">已交卷练习</div></div>
+  </div>
+  <div class="col-6 col-md-3">
+    <div class="stat-box"><div class="value">{{ profile.total }}</div><div class="label">累计作答题数</div></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header fw-semibold">最近 30 场练习</div>
+  <div class="card-body">
+    {% if not profile.sessions %}
+    <div class="text-muted">还没有交过卷。去<a href="{{ url_for('practice') }}">练习</a>页开始第一场吧。</div>
+    {% else %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>时间</th>
+            <th>练习类型</th>
+            <th class="text-end">题数</th>
+            <th class="text-end">正确率</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for s in profile.sessions %}
+          <tr>
+            <td class="text-nowrap">{{ s.created_at }}</td>
+            <td>{{ {'vowel': '近似音区分', 'read-translate': '看读译', 'listen-spell': '听读写'}.get(s.practice_type, s.practice_type) }}</td>
+            <td class="text-end">{{ s.total }}</td>
+            <td class="text-end">
+              {% if s.total %}{{ '%.1f' | format(s.correct_count * 100.0 / s.total) }}%
+              {% else %}<span class="text-muted">—</span>{% endif %}
+            </td>
+            <td class="text-end">
+              <a class="btn btn-sm btn-outline-secondary"
+                 href="{{ url_for('result_page', session_id=s.id) }}">查看</a>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}

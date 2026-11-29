@@ -1,6 +1,8 @@
+import datetime
 import os
 import json
 import re
+import sqlite3
 import uuid
 from urllib.parse import urlsplit
 from functools import wraps
@@ -19,7 +21,7 @@ from flask import (
     session,
     url_for,
 )
-from services import auth, audio_admin, grading, practice, registration
+from services import auth, audio_admin, classes, grading, practice, registration
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
@@ -188,8 +190,15 @@ def practice_profile():
 def inject_user():
     # data_mode / local_mode 是给模板切文案和导航用的：本地模式的导航栏不该出现
     # 「登录 / 注册」，也不该出现「账号」这种会让人以为数据存到服务器上的词。
+    user = current_user()
+    # 学生导航里的「加入班级 / 我的班级」需要知道当前账号在不在班里。老师和管理页
+    # 不需要这条查询；老库还没跑 init_db 时表不存在，membership_for_user 会返回 None。
+    membership = None
+    if user and not user.get("is_admin") and not is_local():
+        membership = classes.membership_for_user(get_db(), user["id"])
     return {
-        "current_user": current_user(),
+        "current_user": user,
+        "my_class": membership,
         "nav_active": request.endpoint,
         "data_mode": config.APP_MODE,
         "local_mode": is_local(),
@@ -262,6 +271,26 @@ def admin_required(view):
             if is_api:
                 return jsonify({"error": "需要管理员权限"}), 403
             abort(403)
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def student_required(view):
+    """学生页面：必须登录，且不是管理员。
+
+    本地模式没有账号，也没有班级，退回首页；老师账号不需要加入班级，
+    直接去 /admin/classes 管班。未登录仍然带 next 去登录页。
+    """
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if is_local():
+            return redirect(url_for("index"))
+        user = current_user()
+        if not user:
+            return redirect(url_for("login", next=request.path))
+        if user.get("is_admin"):
+            return redirect(url_for("admin_classes"))
         return view(*args, **kwargs)
 
     return wrapped
@@ -890,23 +919,152 @@ def admin_update_word_meaning(word_id):
     return jsonify(dict(ok=True, **result))
 
 
-# 这两个页面是 issue #17（班级管理）与 #16（作业布置）的占位接口。
-# 先把导航、权限和路由占住，等那两个 issue 的详细设计落地时直接替换模板与实现，
-# 不需要再动这里的权限口径。
-@app.get("/admin/classes")
+# ------------------------------------------------------------------ 班级管理
+# 老师侧：建班（同一个事务里生成班级邀请码）、班级名单与成绩、学生个人主页。
+# 学生侧：拿班级邀请码注册后，首页出现「加入班级」，补全姓名/学号/座位/院系
+# 才真正进班；进班后导航变成「我的班级」。
+
+@app.route("/admin/classes", methods=["GET", "POST"])
 @admin_required
 def admin_classes():
+    db = get_db()
+    form = {
+        "name": "",
+        "max_students": classes.DEFAULT_CLASS_SIZE,
+        "start_date": "",
+        "end_date": "",
+    }
+    error = None
+    if request.method == "POST":
+        form = {key: (request.form.get(key) or "").strip() for key in form}
+        try:
+            created = classes.create_class(
+                db,
+                form["name"],
+                form["max_students"],
+                form["start_date"],
+                form["end_date"],
+                created_by=current_user()["id"],
+            )
+        except classes.ClassError as exc:
+            error = str(exc)
+        else:
+            return redirect(url_for("admin_class_detail", class_id=created["id"]))
+
+    # 老库没跑 init_db 时 classes 表还不存在：给出明确提示，而不是 500。
+    schema_missing = False
+    try:
+        rows = classes.list_classes(db)
+    except sqlite3.OperationalError:
+        rows = []
+        schema_missing = True
     return render_template(
-        "admin/placeholder.html",
-        section="班级管理与成绩查看",
-        issue="issue #17",
-        planned=[
-            "创建班级：名称、最大人数（默认 28）、课程起止日期",
-            "创建成功后自动生成可用次数 = 班级人数的邀请码",
-            "班级页列出学生、作业总分与平均正确率，点学生进个人主页",
-        ],
-        **admin_context(),
+        "classes/teacher_list.html",
+        class_rows=rows,
+        form=form,
+        error=error,
+        schema_missing=schema_missing,
+        today=datetime.date.today().isoformat(),
+        **admin_context(active="classes"),
     )
+
+
+@app.get("/admin/classes/<int:class_id>")
+@admin_required
+def admin_class_detail(class_id):
+    db = get_db()
+    try:
+        summary = classes.class_summary(db, class_id)
+        roster = classes.class_roster(db, class_id)
+    except classes.ClassError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_classes"))
+    return render_template(
+        "classes/teacher_detail.html",
+        cls=summary,
+        roster=roster,
+        **admin_context(active="classes"),
+    )
+
+
+@app.post("/admin/classes/<int:class_id>/delete")
+@admin_required
+def admin_delete_class(class_id):
+    try:
+        classes.delete_class(get_db(), class_id)
+    except classes.ClassError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_classes"))
+    return redirect(url_for("admin_classes"))
+
+
+@app.get("/admin/classes/<int:class_id>/students/<int:member_id>")
+@admin_required
+def admin_class_student(class_id, member_id):
+    db = get_db()
+    try:
+        summary = classes.class_summary(db, class_id)
+        profile = classes.student_profile(db, class_id, member_id)
+    except classes.ClassError as exc:
+        abort(exc.status)
+    except sqlite3.OperationalError:
+        return redirect(url_for("admin_classes"))
+    return render_template(
+        "classes/student_profile.html",
+        cls=summary,
+        profile=profile,
+        **admin_context(active="classes"),
+    )
+
+
+@app.route("/join-class", methods=["GET", "POST"])
+@student_required
+def join_class():
+    db = get_db()
+    user = current_user()
+    if classes.membership_for_user(db, user["id"]):
+        return redirect(url_for("my_class"))
+
+    pending = classes.pending_class_for_user(db, user["id"])
+    form = {"full_name": "", "student_no": "", "seat_no": "", "department": ""}
+    error = None
+    status = 200
+    if request.method == "POST":
+        form = {key: (request.form.get(key) or "").strip() for key in form}
+        if not pending:
+            error = "没有找到与你账号关联的班级，请联系任课老师核对邀请码"
+            status = 400
+        else:
+            try:
+                classes.join_class(
+                    db, pending["id"], user["id"],
+                    form["full_name"], form["student_no"],
+                    form["seat_no"], form["department"],
+                )
+            except classes.ClassError as exc:
+                error = str(exc)
+                status = exc.status
+            else:
+                return redirect(url_for("my_class"))
+    return render_template(
+        "classes/student_join.html", pending=pending, form=form, error=error), status
+
+
+@app.get("/my-class")
+@student_required
+def my_class():
+    db = get_db()
+    membership = classes.membership_for_user(db, current_user()["id"])
+    if not membership:
+        return redirect(url_for("join_class"))
+    try:
+        profile = classes.student_profile(db, membership["class_id"], membership["id"])
+    except classes.ClassError as exc:
+        abort(exc.status)
+    return render_template(
+        "classes/student_home.html", membership=membership, profile=profile)
 
 
 @app.get("/admin/homework")
