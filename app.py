@@ -6,6 +6,7 @@ import math
 import re
 import sqlite3
 import uuid
+from datetime import timedelta
 from urllib.parse import urlsplit
 from functools import wraps
 
@@ -60,6 +61,11 @@ app.config["MAX_CONTENT_LENGTH"] = int(config.MAX_UPLOAD_MB * 1024 * 1024)
 # - Secure：见 config.SESSION_COOKIE_SECURE 的说明，生产开、开发关。
 app.config["SESSION_COOKIE_SAMESITE"] = "Lax"
 app.config["SESSION_COOKIE_SECURE"] = config.SESSION_COOKIE_SECURE
+
+# 登录 cookie 的有效期（见 config.SESSION_LIFETIME_DAYS）。Flask 会给它盖上时间戳，
+# 每次请求顺延，所以效果是「连续 N 天没来才要重新登录」，而不是从登录起硬性 N 天。
+# 这是 issue #9 要求的第二道闸：配合 users.session_version，旧 cookie 既会过期、也能吊销。
+app.config["PERMANENT_SESSION_LIFETIME"] = timedelta(days=config.SESSION_LIFETIME_DAYS)
 
 RECORDING_EXTENSIONS = recording_files.EXTENSIONS
 
@@ -141,13 +147,38 @@ def as_count(value, fallback):
         raise ValueError("题目数量至少为 1")
     return min(number, config.MAX_QUESTION_COUNT)
 
+def begin_session(user):
+    """登录 / 注册成功：重开一份会话，登记会话版本号。
+
+    先 clear 再写，防会话固定（攻击者预先塞给受害者的 session 内容作废）。
+    session_version 存在 users 表里，退出登录 / 改密码时 +1；这里把签署时的值
+    一并写进 cookie，current_user() 每次请求核对 —— Flask 的签名 cookie 本身
+    无法吊销，只能靠这个版本号让旧 cookie 对不上号（issue #9）。
+    """
+    session.clear()
+    session.permanent = True
+    session["user_id"] = user["id"]
+    session["sv"] = int((user["session_version"] if "session_version" in user.keys() else 0) or 0)
+
+
 def current_user():
     if "user_id" not in g:
         g.user_id = session.get("user_id")
         g.user = auth.get_user(g.user_id) if g.user_id else None
         if g.user_id and not g.user:      # 账号被删了，清掉过期会话
             session.pop("user_id", None)
+            session.pop("sv", None)
             g.user_id = None
+        elif g.user:
+            # 退出登录 / 改密码会把 session_version 加一，旧 cookie 里还是老值。
+            # 没带 sv 的老 cookie 按 0 算：升级前签发的登录态继续有效，
+            # 但用户一退出或改密码就对不上了。
+            stored = int((g.user["session_version"]
+                          if "session_version" in g.user.keys() else 0) or 0)
+            if int(session.get("sv") or 0) != stored:
+                session.clear()
+                g.user_id = None
+                g.user = None
     return g.user
 
 
@@ -295,6 +326,51 @@ def safe_next(target):
     if parts.scheme or parts.netloc:
         return None
     return target
+
+
+# ---------------------------------------------------------------- CSRF
+# 写请求除 SameSite=Lax 之外的第二道防线（issue #9）：核对 Origin / Referer 是不是本站。
+# 不做 token 的原因：全站 POST 表单十几个、JSON 接口二十多个，还要照顾本地模式的
+# 无登录页面；SameSite 之外再验证来源头已经覆盖「老浏览器不支持 SameSite」这一层风险，
+# 而 issue 里也明确接受这个方案。以后加班级/作业接口时同样自动受这一层保护。
+
+UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def same_origin(source):
+    """source（Origin 或 Referer 的完整 URL）是否来自本站。
+
+    只比主机名，端口两边都写明时才比：生产站在 nginx 后面，Flask 看到的是
+    http://域名，浏览器发来的是 https://域名，比协议会把全站表单误伤。
+    """
+    try:
+        parts = urlsplit(source)
+        own = urlsplit(request.host_url)
+        if not parts.hostname or parts.hostname.lower() != (own.hostname or "").lower():
+            return False
+        if parts.port and own.port and parts.port != own.port:
+            return False
+    except ValueError:      # 畸形 Origin（端口不是数字、IPv6 括号没配平等）：一律当跨站
+        return False
+    return True
+
+
+@app.before_request
+def reject_cross_site_writes():
+    """跨站写请求一律拒绝；两个头都没带时放行。
+
+    浏览器里伪造不了 Origin 和 Referer，所以「带了且不是本站」就是跨站表单。
+    两个都不带的（curl、脚本、个别老浏览器）放行 —— 没有浏览器的自动带 cookie
+    能力，构不成 CSRF，而拦掉它们会把命令行工具和运维探针一起误伤。
+    """
+    if request.method not in UNSAFE_METHODS:
+        return None
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    if not source or same_origin(source):
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "跨站请求被拒绝"}), 403
+    return "跨站请求被拒绝：请从本站页面操作", 403
 
 
 def login_required(view):
@@ -551,7 +627,7 @@ def login():
                 "login.html", error="同时登录的人有点多，请过几秒再试一次"), 503
         except auth.AuthError as exc:
             return render_template("login.html", error=str(exc)), 401
-        session["user_id"] = user["id"]
+        begin_session(user)
         return redirect(safe_next(request.values.get("next")) or url_for("practice"))
 
     return render_template("login.html")
@@ -587,7 +663,7 @@ def register():
             return fail("同时注册的人有点多，请过几秒再试一次", 503)
         except auth.AuthError as exc:
             return fail(str(exc))
-        session["user_id"] = user["id"]
+        begin_session(user)
         return redirect(url_for("practice"))
 
     return render_template("register.html", gate=registration.state())
@@ -604,7 +680,12 @@ def logout():
     # GET 仍留在 methods 里，是为了本地模式那条说明页（上面）照旧能打开。
     if request.method != "POST":
         abort(405)
-    session.pop("user_id", None)
+    # 退出登出不只是清掉这台机器的 cookie：版本号 +1，抄走 cookie 的人（比如机房里
+    # 上一位同学）之后再用也是未登录。代价是其他设备上也要重新登录，见 auth 的注释。
+    user = current_user()
+    if user:
+        auth.bump_session_version(user["id"])
+    session.clear()
     return redirect(url_for("index"))
 
 
@@ -811,10 +892,12 @@ def account():
                 new_name = auth.change_username(uid, request.form.get("new_username"))
                 message = f"用户名已改为 {new_name}"
             elif action == "password":
-                auth.change_password(
+                # 改密码会把会话版本号 +1（其他设备上的登录立即失效），
+                # 当前这台设备的 cookie 换上新的版本号，不用重登。
+                session["sv"] = auth.change_password(
                     uid, request.form.get("old_password"), request.form.get("new_password")
                 )
-                message = "密码已修改"
+                message = "密码已修改（其它设备上的登录已失效）"
             else:
                 error = "未知操作"
         except auth.AuthError as exc:
@@ -1432,6 +1515,15 @@ def result_page(session_id):
         item["recording_url"] = audio_url(rec["recording_path"]) or ""
         # Jinja 会把 None 渲染成字符串 "None"，模板里的 if (url) 判断会被骗过
         item["audio_url"] = item.get("audio_url") or ""
+        if item.get("type") == "vowel":
+            # 对比听（issue #14）：两个选项各挑同一发音人的音频；本次播的那条
+            # 也一并标出来。audio_urls 是 2026-11-29 之后存的快照才有的字段，
+            # 老会话只有 audio_url，模板里那条「再听一遍」就是给它们留的。
+            voice = item.get("voice") or ""
+            for opt in item.get("options") or []:
+                urls = opt.get("audio_urls") or {}
+                opt["play_url"] = urls.get(voice) or urls.get("f") or urls.get("m") or ""
+            item["compare_urls"] = [opt["play_url"] for opt in item.get("options") or []]
         items.append(item)
 
     try:
@@ -1498,6 +1590,16 @@ def api_vowel_questions():
     for q in questions:
         q["audio_url"] = audio_url(q["audio"])
         q.pop("audio", None)
+        # 两个选项各自的音频（同一发音人）转成 URL 存进快照，供结果页对比听。
+        # server 模式下发前会再删掉：作答前把两份候选音频都递到学生手里，
+        # 等于让人拿播放的那条去和它们比对，把听力题变成计算题（见下面 replace 那步）。
+        for opt in q.get("options") or []:
+            urls = {g: audio_url(opt.get("audio_" + g))
+                    for g in practice.VOWEL_VOICES if opt.get("audio_" + g)}
+            opt.pop("audio_f", None)
+            opt.pop("audio_m", None)
+            if urls:
+                opt["audio_urls"] = urls
     refused = register_questions(
         data, ("vowel",), [grading.snapshot_vowel(q, mode) for q in questions])
     if refused:
@@ -1509,6 +1611,8 @@ def api_vowel_questions():
         for q in questions:
             q.pop("answer", None)
             q["audio_url"] = url_for("practice_audio", session_id=sid, seq=q["seq"])
+            for opt in q.get("options") or []:
+                opt.pop("audio_urls", None)
     return jsonify({
         "questions": questions,
         "mode": mode,

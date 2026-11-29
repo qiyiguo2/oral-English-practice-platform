@@ -171,6 +171,11 @@ def verify_login(username, password):
 
 
 def change_password(user_id, old_password, new_password):
+    """改密码。成功时把 session_version +1，其他设备上已登录的 cookie 立即失效。
+
+    返回新的 session_version；老库还没跑 init_db 补列时退化成只改密码（返回 0），
+    不让一个「退出/改密让旧 cookie 失效」的加固把改密码本身弄成 500。
+    """
     user = get_user(user_id)
     if not user:
         raise AuthError("用户不存在")
@@ -183,11 +188,42 @@ def change_password(user_id, old_password, new_password):
 
     digest = hash_password(new_password)
     db = get_db()
-    db.execute(
-        "UPDATE users SET password_hash = ? WHERE id = ?",
-        (digest, user_id),
-    )
+    try:
+        db.execute(
+            "UPDATE users SET password_hash = ?, "
+            "session_version = COALESCE(session_version, 0) + 1 WHERE id = ?",
+            (digest, user_id),
+        )
+    except sqlite3.OperationalError:
+        db.rollback()
+        db.execute("UPDATE users SET password_hash = ? WHERE id = ?", (digest, user_id))
     db.commit()
+    new_version = db.execute(
+        "SELECT session_version FROM users WHERE id = ?", (user_id,)
+    ).fetchone()
+    return int(new_version["session_version"]) if new_version and "session_version" in new_version.keys() else 0
+
+
+def bump_session_version(user_id):
+    """把该用户已签发的所有登录 cookie 作废（退出登录时调用），返回新版本号。
+
+    退出就让所有设备一起下线，是有意的：机房公用电脑上「只退出这台」意味着别人抄走的
+    cookie 还能继续用，而这正是 issue #9 要堵的口子。代价是回家再登一次。
+    """
+    db = get_db()
+    try:
+        db.execute(
+            "UPDATE users SET session_version = COALESCE(session_version, 0) + 1 WHERE id = ?",
+            (user_id,),
+        )
+        db.commit()
+        row = db.execute("SELECT session_version FROM users WHERE id = ?",
+                         (user_id,)).fetchone()
+        return int(row["session_version"]) if row else 0
+    except sqlite3.OperationalError:
+        # 老库还没补列：没有版本号可加，照旧退出（当前 cookie 仍会被 session.clear 清掉）
+        db.rollback()
+        return 0
 
 
 def change_username(user_id, new_username):
