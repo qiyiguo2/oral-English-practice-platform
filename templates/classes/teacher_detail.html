@@ -1,0 +1,113 @@
+{% extends "admin/layout.html" %}
+{% block title %}{{ cls.name }} · 班级管理{% endblock %}
+
+{% block admin_content %}
+<nav aria-label="breadcrumb">
+  <ol class="breadcrumb small">
+    <li class="breadcrumb-item"><a href="{{ url_for('admin_classes') }}">班级管理</a></li>
+    <li class="breadcrumb-item active" aria-current="page">{{ cls.name }}</li>
+  </ol>
+</nav>
+
+<div class="card mb-4">
+  <div class="card-body">
+    <div class="d-flex flex-wrap align-items-start gap-2">
+      <div class="me-auto">
+        <h1 class="h4 mb-1">{{ cls.name }}</h1>
+        <div class="text-muted small">
+          <i class="bi bi-calendar3 me-1"></i>{{ cls.start_date }} ~ {{ cls.end_date }}
+        </div>
+      </div>
+      <span class="badge text-bg-light border fs-6">
+        学生 {{ roster | length }} / {{ cls.max_students }}
+      </span>
+    </div>
+
+    <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+      <span class="badge text-bg-light border">
+        邀请码 <code class="text-dark">{{ cls.invite_code }}</code>
+        {% if not cls.code_revoked_at %}
+        <button class="btn btn-sm btn-link p-0 ms-1 js-copy" type="button"
+                data-copy="{{ cls.invite_code }}" title="复制邀请码">
+          <i class="bi bi-clipboard"></i>
+        </button>
+        {% endif %}
+      </span>
+      <span class="badge text-bg-light border">
+        已用 {{ cls.code_use_count or 0 }} / {{ cls.code_max_uses if cls.code_max_uses is not none else '不限' }}
+      </span>
+      {% if cls.code_revoked_at %}
+      <span class="badge text-bg-secondary">邀请码已吊销</span>
+      {% endif %}
+    </div>
+    <div class="form-text mt-2">
+      把邀请码发给学生：注册时填它，登录后到「加入班级」补全姓名、学号、座位号和院系。
+      一人只能加入一个班。
+    </div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-header d-flex flex-wrap align-items-center gap-2">
+    <span class="fw-semibold">学生名单</span>
+    <span class="text-muted small">按座位号排序 · 平均正确率按已交卷练习的总正确数/总题数计算</span>
+  </div>
+  <div class="card-body">
+    {% if not roster %}
+    <div class="text-muted">
+      还没有学生加入。学生用上面的邀请码注册并登录后，会在首页看到「加入班级」。
+    </div>
+    {% else %}
+    <div class="table-responsive">
+      <table class="table table-sm table-hover align-middle mb-0">
+        <thead class="table-light">
+          <tr>
+            <th>座位</th>
+            <th>姓名</th>
+            <th>学号</th>
+            <th class="d-none d-lg-table-cell">院系</th>
+            <th class="text-end">练习次数</th>
+            <th class="text-end">平均正确率</th>
+            <th class="text-end">作业总分</th>
+            <th class="text-end">录音</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for s in roster %}
+          <tr>
+            <td class="fw-semibold">{{ s.seat_no }}</td>
+            <td>
+              <a href="{{ url_for('admin_class_student', class_id=cls.id, member_id=s.id) }}"
+                 class="fw-semibold text-decoration-none">{{ s.full_name }}</a>
+              {% if s.nickname and s.nickname != s.full_name %}
+              <span class="text-muted small">（{{ s.nickname }}）</span>
+              {% endif %}
+            </td>
+            <td>{{ s.student_no }}</td>
+            <td class="d-none d-lg-table-cell text-muted small">{{ s.department }}</td>
+            <td class="text-end">{{ s.sessions }}</td>
+            <td class="text-end">
+              {% if s.accuracy is none %}<span class="text-muted">—</span>
+              {% else %}{{ '%.1f' | format(s.accuracy) }}%{% endif %}
+            </td>
+            <td class="text-end">{{ '%.1f' | format(s.homework_total) }}</td>
+            <td class="text-end">{{ s.recordings }}</td>
+            <td class="text-end">
+              <a class="btn btn-sm btn-outline-secondary"
+                 href="{{ url_for('admin_class_student', class_id=cls.id, member_id=s.id) }}">主页</a>
+            </td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('scripts_js', filename='classes.js') }}"></script>
+{% endblock %}
