@@ -111,7 +111,10 @@ class TestInviteGate(FreshDbTestCase):
         self.add_code("only-one", max_uses=1)
         self.assertEqual(self.register("alice", "only-one").status_code, 302)
         other = self.app.test_client()
-        self.assertEqual(self.register("bob", "only-one", client=other).status_code, 400)
+        # 码用完后注册页整个收起来，后到的人直接拿到 403 +「已用完」（issue #11）
+        res = self.register("bob", "only-one", client=other)
+        self.assertEqual(res.status_code, 403)
+        self.assertIn(registration.EXHAUSTED_HINT, res.get_data(as_text=True))
         self.assertEqual(self.user_count(), 1)
 
     def test_revoked_code_is_refused(self):
