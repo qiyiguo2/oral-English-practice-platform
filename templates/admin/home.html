@@ -1,0 +1,225 @@
+{% extends "admin/layout.html" %}
+
+{% block admin_content %}
+<div class="card mb-4">
+  <div class="card-body">
+    <div class="row g-3 align-items-end">
+      <div class="col-lg-7">
+        <label class="form-label fw-semibold" for="admin-search">检索现有音频</label>
+        <form class="input-group" method="get" action="{{ url_for('admin_home') }}">
+          <input class="form-control" id="admin-search" name="q" value="{{ q }}"
+                 placeholder="搜单词、整句或中文释义，例如 sheep、放弃">
+          <button class="btn btn-primary" type="submit"><i class="bi bi-search me-1"></i>搜索</button>
+          {% if q %}<a class="btn btn-outline-secondary" href="{{ url_for('admin_home') }}">清空</a>{% endif %}
+        </form>
+        <div class="form-text">同时搜近似音单词、近似音整句和词库；结果下方给出可直接试听的按钮。</div>
+      </div>
+      <div class="col-lg-5 text-lg-end">
+        <button class="btn btn-success" type="button" data-bs-toggle="collapse"
+                data-bs-target="#new-group" aria-expanded="false" aria-controls="new-group">
+          <i class="bi bi-plus-lg me-1"></i>新建近似音组
+        </button>
+      </div>
+    </div>
+
+    <div class="collapse mt-3" id="new-group">
+      <form class="js-admin-redirect border rounded bg-light p-3"
+            action="{{ url_for('admin_create_group') }}">
+        <div class="row g-2">
+          <div class="col-md-4">
+            <label class="form-label">组名（目录名）</label>
+            <input class="form-control" name="group_key" required
+                   pattern="[a-z0-9][a-z0-9-]{1,39}" placeholder="例如 sheep-ship">
+            <div class="form-text">小写字母、数字、连字符；创建后不能改。</div>
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">音标说明</label>
+            <input class="form-control" name="label" required maxlength="120"
+                   placeholder="例如 /iː/ 与 /ɪ/">
+          </div>
+          <div class="col-md-4">
+            <label class="form-label">描述（可不填）</label>
+            <input class="form-control" name="description" maxlength="500"
+                   placeholder="例如 教材第 2 课，长元音与短元音">
+          </div>
+        </div>
+        <div class="mt-2">
+          <button class="btn btn-success" type="submit">创建并进入该组</button>
+          <span class="form-text ms-2">创建后要上传至少一组完整对立对（两个选项）才能出题。</span>
+        </div>
+      </form>
+    </div>
+
+    <hr>
+
+    <form class="row g-2 align-items-end js-admin-delete-group"
+          data-url-template="{{ url_for('admin_delete_group', group_key='__KEY__') }}">
+      <div class="col-md-6">
+        <label class="form-label">删除某一组近似音</label>
+        <select class="form-select" name="group_key" required>
+          <option value="">选择要删除的组…</option>
+          {% for g in admin_groups %}
+          <option value="{{ g.group_key }}">{{ g.label }}（{{ g.group_key }}，{{ g.pairs }} 组词题）</option>
+          {% endfor %}
+        </select>
+      </div>
+      <div class="col-md-3">
+        <button class="btn btn-outline-danger" type="submit">
+          <i class="bi bi-trash me-1"></i>删除该组
+        </button>
+      </div>
+      <div class="col-12">
+        <div class="form-text text-danger">
+          会删掉该组的单词题、句子题和数据库记录；音频文件不真删，全部移到回收站
+          <code>data/audio-trash/</code>。
+        </div>
+      </div>
+    </form>
+  </div>
+</div>
+
+{% if q %}
+<div class="card mb-4">
+  <div class="card-header fw-semibold">搜索结果：{{ q }}</div>
+  <div class="card-body">
+    {% set vowel_hits = search.vowel %}
+    {% set sentence_hits = search.sentence %}
+    {% set word_hits = search.words %}
+    {% if not vowel_hits and not sentence_hits and not word_hits %}
+    <div class="text-muted">三个来源都没有匹配项。换个拼写或只搜一部分试试。</div>
+    {% endif %}
+
+    {% if vowel_hits %}
+    <h2 class="h6 mt-2">近似音单词（{{ vowel_hits|length }}）</h2>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead><tr><th>组</th><th>题号</th><th>单词</th><th>试听</th><th></th></tr></thead>
+        <tbody>
+        {% for hit in vowel_hits %}
+        <tr>
+          <td>{{ hit.label }} <span class="text-muted small">{{ hit.group_key }}</span></td>
+          <td>{{ hit.item_no }}.{{ hit.option_no }}</td>
+          <td class="fw-semibold">{{ hit.word }}</td>
+          <td>
+            {% if hit.audio_f %}
+            <button class="btn btn-sm btn-outline-primary js-play" type="button"
+                    data-src="{{ audio_url(hit.audio_f) }}">女声</button>
+            {% endif %}
+            {% if hit.audio_m %}
+            <button class="btn btn-sm btn-outline-primary js-play" type="button"
+                    data-src="{{ audio_url(hit.audio_m) }}">男声</button>
+            {% endif %}
+            {% if not hit.audio_f and not hit.audio_m %}<span class="text-muted small">无音频</span>{% endif %}
+          </td>
+          <td><a class="btn btn-sm btn-outline-secondary"
+                 href="{{ url_for('admin_vowel_group', group_key=hit.group_key) }}">进入该组</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if sentence_hits %}
+    <h2 class="h6 mt-3">近似音整句（{{ sentence_hits|length }}）</h2>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead><tr><th>组</th><th>题号</th><th>整句</th><th>试听</th><th></th></tr></thead>
+        <tbody>
+        {% for hit in sentence_hits %}
+        <tr>
+          <td>{{ hit.label }} <span class="text-muted small">{{ hit.group_key }}</span></td>
+          <td>{{ hit.item_no }}.{{ hit.option_no }}</td>
+          <td class="small">{{ hit.sentence }}</td>
+          <td>
+            {% if hit.audio_f %}
+            <button class="btn btn-sm btn-outline-primary js-play" type="button"
+                    data-src="{{ audio_url(hit.audio_f) }}">女声</button>
+            {% endif %}
+            {% if hit.audio_m %}
+            <button class="btn btn-sm btn-outline-primary js-play" type="button"
+                    data-src="{{ audio_url(hit.audio_m) }}">男声</button>
+            {% endif %}
+          </td>
+          <td><a class="btn btn-sm btn-outline-secondary"
+                 href="{{ url_for('admin_vowel_group', group_key=hit.group_key) }}">进入该组</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+
+    {% if word_hits %}
+    <h2 class="h6 mt-3">词库（{{ word_hits|length }}）</h2>
+    <div class="table-responsive">
+      <table class="table table-sm align-middle">
+        <thead><tr><th>单词</th><th>音标</th><th>释义</th><th>试听</th><th></th></tr></thead>
+        <tbody>
+        {% for hit in word_hits %}
+        <tr>
+          <td class="fw-semibold">{{ hit.word }}</td>
+          <td class="text-muted">{{ hit.phonetic or '' }}</td>
+          <td>{{ hit.meaning_cn or '' }}</td>
+          <td>
+            {% for path in [hit.audio_f, hit.audio_m, hit.audio_path] if path %}
+            <button class="btn btn-sm btn-outline-primary js-play" type="button"
+                    data-src="{{ audio_url(path) }}">试听</button>
+            {% endfor %}
+            {% if not hit.audio_f and not hit.audio_m and not hit.audio_path %}
+            <span class="text-muted small">无音频</span>
+            {% endif %}
+          </td>
+          <td><a class="btn btn-sm btn-outline-secondary"
+                 href="{{ url_for('admin_words', q=hit.word) }}">在词库中打开</a></td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
+  </div>
+</div>
+{% endif %}
+
+<div class="row g-3">
+  <div class="col-md-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="h5"><i class="bi bi-book me-2"></i>看读写 / 听读译词库</h2>
+        <p class="text-muted mb-2">
+          共 {{ stats.total }} 个词，其中 {{ stats.no_audio }} 个还没有任何音频。
+          词典式列表，可搜索、试听、上传/删除音频、修改中文释义。
+        </p>
+        <a class="btn btn-primary" href="{{ url_for('admin_words') }}">打开词库管理</a>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="h5"><i class="bi bi-people me-2"></i>班级管理</h2>
+        <p class="text-muted mb-2 small">创建班级、邀请码、学生名单与成绩，见 issue #17。</p>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('admin_classes') }}">查看接口占位</a>
+      </div>
+    </div>
+  </div>
+  <div class="col-md-3">
+    <div class="card h-100">
+      <div class="card-body">
+        <h2 class="h5"><i class="bi bi-journal-check me-2"></i>作业布置</h2>
+        <p class="text-muted mb-2 small">作业、统计与导出，见 issue #16。</p>
+        <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('admin_homework') }}">查看接口占位</a>
+      </div>
+    </div>
+  </div>
+</div>
+
+<div class="alert alert-light border mt-4 small">
+  <strong>上传规范：</strong>
+  近似音单词 <code>题号.选项-单词.性别.wav/mp3</code>（如 <code>1.1-live.f.wav</code>）；
+  句子音频同名，放进该组的句子目录；词库音频 <code>单词.f.mp3</code> /
+  <code>单词.m.mp3</code>（男女声）或 <code>单词.mp3</code>（单轨）。
+  文件名里的单词拼错会被拦下并给出最接近的词，确认无误可以强制上传。
+</div>
+{% endblock %}
