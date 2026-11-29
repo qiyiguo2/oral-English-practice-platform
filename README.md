@@ -25,7 +25,9 @@ python scripts/init_db.py         # 建表 + 306 个手写种子词 + 扫描 sta
 python app.py                     # 打开 http://127.0.0.1:5000
 ```
 
-`init_db.py` 会重复执行（`CREATE TABLE IF NOT EXISTS`）。想清空重来用
+`init_db.py` 会重复执行（`CREATE TABLE IF NOT EXISTS`）。扫描以磁盘和词表为准：某道近似音题目、
+某个句子题、某个 Quiz3000 词对应的音频文件删掉之后，再跑一遍会把库里那行也清掉；
+`words` 上残留的失效音频路径会被置空。想清空重来用
 `python scripts/init_db.py --reset`，这会删除所有账号、练习记录和邀请码：
 要输入 `RESET` 确认（非交互环境加 `--yes`），删之前会把库备份成 `data/app.db.bak-<时间>`，
 录音目录整体改名为 `data/recordings.bak-<时间>`。
@@ -84,12 +86,16 @@ services/classes.py   班级与成员：建班发码、学生加入、名单成�
 services/homework.py  作业布置与完成：固定参数、多班发放、尝试次数、统计口径、Excel 数据（issue #16）
 services/xlsx.py      最小化的 XLSX 生成器（标准库 zipfile + OOXML，不加第三方依赖）
 services/practice.py  抽题（近似音对立对随机、乱序选项、单词每题随机抽男声/女声）
+services/recordings.py
+                      录音文件名规则与按账号的磁盘用量统计（上传配额、清理脚本共用一份）
 services/audio_admin.py
                       管理员音频管理：新建/删除近似音组、上传/删除单词与句子音频、
                       词库释义与音频、拼写纠错、删除时移入回收站
 scripts/init_db.py    建库、种子数据、扫描 static/audio 下的近似音 / 句子 / 单词音频
 scripts/manage_invite.py
-                      发码 / 码表 / 吊销 / 查「谁用哪个码注册」，第一次跑顺手补上那两张表
+                      发码 / 码表 / 吊销 / 恢复 / 查「谁用哪个码注册」，第一次跑顺手补上那两张表
+scripts/cleanup_recordings.py
+                      清理孤儿录音（已上传但成绩没提交的），默认只报告，加 --delete 才删
 scripts/manage_admin.py
                       授予 / 收回管理员（老师）权限，列出现有管理员；第一次跑顺手补 is_admin 列
 scripts/admin.js      管理员页面的上传、删除、试听与「仍然上传」确认
@@ -190,6 +196,10 @@ params，结果页标成「第一轮（秒） = 3」这样的中文徽章。
 | `invite`（默认） | 必须填对邀请码。库里一个码都没有时，注册页直接显示「老师还没有发放邀请码，注册暂未开放」，不放行。 |
 | `closed` | 整个注册口关掉，连码都不收。第一周开课之后用它。 |
 
+注册页和「这个码还能不能用」是同一个口径（`services/registration.state()`）：没有可用的码、
+一次性码被用完了、或者闸门关着，页面直接收起表单，不让学生填完一整张表才被拒；
+填码时还会调 `/api/invite/check` 即时提示一次（只是提示，提交时服务端仍按当时库里的状态再判）。
+
 码存在数据库里（`invite_codes` 一张表，`invite_uses` 记「谁用哪个码注册」），不写在配置里，
 所以**发码、换码、吊销都不用重启服务**；只有 `REGISTER_MODE` 这个开关是 `config.py` 在
 import 时读一次的，改完要重启。
@@ -201,7 +211,8 @@ python scripts/manage_invite.py add --max-uses 1       # 一码一号，发给�
 python scripts/manage_invite.py list                   # 现有的码、各用掉了几个
 python scripts/manage_invite.py users pku2026          # 这个码注册过谁
 python scripts/manage_invite.py revoke pku2026         # 码泄露了：立刻失效，记录留着
-python scripts/manage_invite.py purge pku2026          # 确认不用追溯了再硬删
+python scripts/manage_invite.py restore pku2026        # 吊销错了：恢复启用，次数不变
+python scripts/manage_invite.py purge pku2026          # 确认不用追溯了再硬删（要输入 PURGE）
 ```
 
 闸门只卡**新注册**：已经存在的账号登录、改密码、练习、上传录音全部照旧。

@@ -31,8 +31,9 @@ PRACTICE_LABELS = {
     "read-translate": "看读译",
     "vowel": "近似音区分",
 }
-# 与练习页输入框的边界保持一致；config.py 只管两轮练习的三段节奏。
-VOWEL_TIME_LIMIT = (0.2, 30, 1.0)
+# 与练习页输入框的边界保持一致（issue #10 把近似音限时的下限从 0.2 提到 1 秒）；
+# config.py 只管两轮练习的三段节奏。
+VOWEL_TIME_LIMIT = (1.0, 30, 1.0)
 
 PHASE_LABELS = {"active": "进行中", "upcoming": "即将开始", "ended": "已结束"}
 STATUS_LABELS = {

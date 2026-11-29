@@ -213,6 +213,8 @@
   function bindPlayback() {
     document.querySelectorAll("[data-audio],[data-local-key]").forEach(button => {
       button.addEventListener("click", async () => {
+        // 先停掉正在播的那条：快速连点两个按钮时，旧音频不会盖在新音频上（issue #10）
+        Common.stopAudio();
         const key = button.dataset.localKey || "";
         let url = button.dataset.audio || "";
         if (key) {
@@ -230,11 +232,14 @@
         }
         try {
           await Common.playUrl(url, () => {
-            if (button.dataset.thenAudio) Common.playUrl(button.dataset.thenAudio);
+            if (button.dataset.thenAudio) {
+              Common.playUrl(button.dataset.thenAudio)
+                .catch(() => Common.toast("音频播放失败，请重试", "warning"));
+            }
           });
         } catch (err) {
           if (button.dataset.say) Common.speak(button.dataset.say);
-          else Common.toast("音频播放失败", "warning");
+          else Common.toast("音频播放失败，请检查网络或设备音量后重试", "warning");
         }
       });
     });

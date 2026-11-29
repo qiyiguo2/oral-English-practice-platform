@@ -8,8 +8,9 @@
     python scripts/manage_invite.py add pku2026 --note "发在课程群里"
     python scripts/manage_invite.py add --max-uses 1     # 一次性码（一码一号）
     python scripts/manage_invite.py revoke pku2026       # 软吊销：码立刻失效，使用记录留着
+    python scripts/manage_invite.py restore pku2026      # 把吊销的码重新启用（次数不变）
     python scripts/manage_invite.py users pku2026        # 这个码注册过谁
-    python scripts/manage_invite.py purge pku2026        # 确认不用追溯了再硬删
+    python scripts/manage_invite.py purge pku2026        # 确认不用追溯了再硬删（要输入 PURGE）
 
 线上（部署机）要以服务账号跑，否则写不进 /opt/english-practice/app/data/app.db：
     sudo -u englishapp /opt/english-practice/venv/bin/python \
@@ -104,7 +105,33 @@ def cmd_revoke(args):
         print("没找到还能用的 %s（可能已经吊销或删掉了）" % args.code)
 
 
+def cmd_restore(args):
+    row = registration.restore(args.code)
+    limit = "不限次数" if row["max_uses"] is None else "可用 %d 次" % row["max_uses"]
+    print("已恢复 %s    %s    已用 %d 次    备注：%s" % (
+        row["code"], limit, row["use_count"], row["note"] or "无"))
+    _mode_warning()
+
+
+def _confirm_purge(code, assume_yes):
+    """purge 删掉的是「谁用过哪个码」的追溯记录，硬删前必须明确确认。"""
+    if assume_yes:
+        return True
+    if not sys.stdin.isatty():
+        print("purge 需要确认，但当前不是交互终端；确实要删请加 --yes。", file=sys.stderr)
+        return False
+    print("即将从库里彻底删掉邀请码 %s 及它的使用记录。" % code)
+    print("用它注册过的账号不受影响，但之后再也查不到「谁用了这个码」。")
+    try:
+        answer = input("确认请输入 PURGE：")
+    except EOFError:
+        return False
+    return answer.strip() == "PURGE"
+
+
 def cmd_purge(args):
+    if not _confirm_purge(args.code, args.yes):
+        sys.exit("已取消，什么都没改。")
     print("已从库里删除 %s" % args.code if registration.purge(args.code)
           else "库里没有 %s" % args.code)
 
@@ -143,8 +170,13 @@ def main(argv=None):
     p_rev.add_argument("code")
     p_rev.set_defaults(func=cmd_revoke)
 
-    p_purge = sub.add_parser("purge", help="从库里彻底删掉一个码（连带使用记录）")
+    p_restore = sub.add_parser("restore", help="把吊销的码重新启用")
+    p_restore.add_argument("code")
+    p_restore.set_defaults(func=cmd_restore)
+
+    p_purge = sub.add_parser("purge", help="从库里彻底删掉一个码（连带使用记录，要确认）")
     p_purge.add_argument("code")
+    p_purge.add_argument("--yes", action="store_true", help="跳过交互确认（脚本里用）")
     p_purge.set_defaults(func=cmd_purge)
 
     p_users = sub.add_parser("users", help="查这个码注册过哪些账号")

@@ -224,7 +224,9 @@ def update_settings(user_id, default_count=None, time_limit=None, voice=None,
         count = _clamp(default_count, 1, config.MAX_QUESTION_COUNT, config.DEFAULT_QUESTION_COUNT)
         db.execute("UPDATE users SET default_count = ? WHERE id = ?", (count, user_id))
     if time_limit is not None:
-        limit = _clamp(time_limit, 0.2, 30, config.DEFAULT_TIME_LIMIT)
+        # 下限从 0.2 提到 1 秒（issue #10）：更短的限时在近似音里等于每题一出来就判
+        # 「无回答」，练不出任何东西。前端输入框和 vowel.js 的夹取用的是同一组 1–30。
+        limit = _clamp(time_limit, 1, 30, config.DEFAULT_TIME_LIMIT)
         db.execute("UPDATE users SET time_limit = ? WHERE id = ?", (limit, user_id))
     if voice is not None:
         voice = voice if voice in ALLOWED_VOICES else "f"

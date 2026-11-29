@@ -540,16 +540,23 @@ SEED_WORDS_TEXTBOOK = [
 
 
 def scan_vowel_audio(conn):
-    """扫描 static/audio/vowel，把最小对立对音频写进 vowel_groups / vowel_items。"""
+    """扫描 static/audio/vowel，把最小对立对音频写进 vowel_groups / vowel_items。
+
+    以磁盘为准：删掉的音频、整组删掉的目录，库里对应的题目也一起清掉。
+    以前只增改不删，删一个 wav 就在库里留一道永远播不出声的题（issue #11）。
+    """
     if not os.path.isdir(VOWEL_AUDIO_DIR):
         print("未找到近似音音频目录，跳过：", VOWEL_AUDIO_DIR)
         return 0
 
     group_count = 0
+    disk_groups = set()
+    pruned_items = 0
     for group_key in sorted(os.listdir(VOWEL_AUDIO_DIR)):
         subdir = os.path.join(VOWEL_AUDIO_DIR, group_key)
         if not os.path.isdir(subdir):
             continue
+        disk_groups.add(group_key)
 
         # 先按 (item_no, option_no) 收集，把同一题的男女声合并成一行
         items = {}
@@ -575,10 +582,12 @@ def scan_vowel_audio(conn):
         ).fetchone()["id"]
 
         inserted = 0
+        seen = set()
         for (item_no, option_no), row in sorted(items.items()):
             if not (row["f"] and row["m"]):
                 print(f"  缺少男声或女声，跳过 {group_key} 第{item_no}组选项{option_no}")
                 continue
+            seen.add((item_no, option_no))
             conn.execute(
                 "INSERT INTO vowel_items(group_id, item_no, option_no, word, audio_f, audio_m) "
                 "VALUES(?,?,?,?,?,?) ON CONFLICT(group_id, item_no, option_no) DO UPDATE SET "
@@ -587,10 +596,34 @@ def scan_vowel_audio(conn):
             )
             inserted += 1
 
+        # 这一组里磁盘上已经没有的题：连同它的句子题一起删
+        for stale in conn.execute(
+                "SELECT id, item_no, option_no FROM vowel_items WHERE group_id = ?",
+                (group_id,)).fetchall():
+            if (stale["item_no"], stale["option_no"]) not in seen:
+                conn.execute("DELETE FROM sentence_items WHERE group_id = ? AND item_no = ? "
+                             "AND option_no = ?",
+                             (group_id, stale["item_no"], stale["option_no"]))
+                conn.execute("DELETE FROM vowel_items WHERE id = ?", (stale["id"],))
+                pruned_items += 1
+
         pair_count = len({no for (no, _) in items})
         conn.execute("UPDATE vowel_groups SET pair_count=? WHERE id=?", (pair_count, group_id))
         print(f"  {group_key:<12} {label:<12} 对立对 {pair_count} 组，音频 {inserted} 条")
         group_count += 1
+
+    # 整个目录被删掉的组：库里的组和句子题也清掉（外键不一定开，手动删干净）
+    pruned_groups = 0
+    for row in conn.execute("SELECT id, group_key FROM vowel_groups").fetchall():
+        if row["group_key"] not in disk_groups:
+            conn.execute("DELETE FROM sentence_items WHERE group_id = ?", (row["id"],))
+            conn.execute("DELETE FROM vowel_items WHERE group_id = ?", (row["id"],))
+            conn.execute("DELETE FROM vowel_groups WHERE id = ?", (row["id"],))
+            pruned_groups += 1
+    if pruned_groups:
+        print(f"  清理磁盘上已不存在的近似音组 {pruned_groups} 个")
+    if pruned_items:
+        print(f"  清理磁盘上已不存在的近似音题目 {pruned_items} 条")
 
     return group_count
 
@@ -615,10 +648,12 @@ def scan_sentence_audio(conn):
 
     texts = load_sentence_texts()
     registered = missing_text = orphan = 0
+    disk_groups = set()
     for group_key in sorted(os.listdir(SENTENCE_AUDIO_DIR)):
         subdir = os.path.join(SENTENCE_AUDIO_DIR, group_key)
         if not os.path.isdir(subdir):
             continue
+        disk_groups.add(group_key)
         group_id = conn.execute(
             "SELECT id FROM vowel_groups WHERE group_key=?", (group_key,)
         ).fetchone()
@@ -667,6 +702,17 @@ def scan_sentence_audio(conn):
                 (gid, item_no, option_no, word_row["word"], sentence, row["f"], row["m"]),
             )
             registered += 1
+
+    # 句子目录整个删掉的组：库里的句子题跟着清掉（vowel 组本身由 scan_vowel_audio 决定）
+    stale = conn.execute(
+        "SELECT DISTINCT g.id, g.group_key FROM sentence_items s "
+        "JOIN vowel_groups g ON g.id = s.group_id").fetchall()
+    pruned = 0
+    for row in stale:
+        if row["group_key"] not in disk_groups:
+            conn.execute("DELETE FROM sentence_items WHERE group_id = ?", (row["id"],))
+            print(f"  句子目录已不存在，清掉 {row['group_key']} 的句子题")
+            pruned += 1
 
     return registered, missing_text
 
@@ -794,7 +840,43 @@ def scan_quiz3000_audio(conn):
 
     for fname in skipped:
         print("  跳过无法解析的文件名：", fname)
+
+    # 词表里已经删掉的词、或者磁盘上音频已经全没了的词：库里也得跟着走，否则它还会
+    # 被抽进练习（听读写会放不出声，issue #11）。只删 category='quiz3000' 的行 ——
+    # 手写种子词和以后管理界面加的词不归词表管。
+    allowed = {entry["word"] for entries in by_key.values() for entry in entries}
+    stale_words = [row for row in conn.execute(
+        "SELECT id, word FROM words WHERE category = 'quiz3000'").fetchall()
+        if row["word"] not in allowed or row["word"].lower() not in on_disk]
+    for row in stale_words:
+        conn.execute("DELETE FROM words WHERE id = ?", (row["id"],))
+    if stale_words:
+        print("  词表里已删掉的 Quiz3000 词 %d 个，已从词库移除" % len(stale_words))
+
     return inserted, updated, seeded, orphans
+
+
+def clear_missing_audio_paths(conn):
+    """音频文件被删掉后，words 里指向它的路径要置空，不能让出题再拿到 404。
+
+    与 scan_* 的「已删除题目」清理互补：扫不到文件就无法再登记，但老路径还留在行上。
+    每次 init_db 跑一遍，成本是一次全表扫描（几千行）。
+    """
+    cleared = 0
+    for row in conn.execute(
+            "SELECT id, audio_path, audio_f, audio_m FROM words").fetchall():
+        stale = [col for col in ("audio_path", "audio_f", "audio_m")
+                 if row[col] and not os.path.isfile(
+                     os.path.join(BASE_DIR, row[col].replace("\\", "/")))]
+        if not stale:
+            continue
+        conn.execute(
+            "UPDATE words SET " + ", ".join("%s = NULL" % col for col in stale)
+            + " WHERE id = ?", (row["id"],))
+        cleared += 1
+    if cleared:
+        print("  %d 个单词的音频文件已不存在，相应路径已置空" % cleared)
+    return cleared
 
 
 def migrate_words_voice_columns(conn):
@@ -947,6 +1029,7 @@ def init_db(reset=False):
     sentence_items, sentence_missing = scan_sentence_audio(conn)
     audio_words, orphans = scan_word_audio(conn)
     q3_inserted, q3_updated, q3_seeded, q3_orphans = scan_quiz3000_audio(conn)
+    clear_missing_audio_paths(conn)
     conn.commit()
 
     if orphans:
