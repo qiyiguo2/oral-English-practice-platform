@@ -1,0 +1,53 @@
+{% extends "admin/layout.html" %}
+{% block title %}{{ member.full_name }} · {{ hw.title }}{% endblock %}
+
+{% block admin_content %}
+<div class="mb-3">
+  <div class="text-muted small mb-1">
+    <a href="{{ url_for('admin_homework') }}" class="text-decoration-none">作业布置</a> /
+    <a href="{{ url_for('admin_homework_stats', homework_id=hw.id) }}" class="text-decoration-none">{{ hw.title }}</a> /
+    {{ member.class_name }} /
+    {{ member.full_name }}
+  </div>
+  <h2 class="h4 mb-1">{{ member.full_name }}（{{ member.seat_no }}）</h2>
+  <div class="text-muted small">
+    {{ member.class_name }} · 学号 {{ member.student_no }} · 账号 {{ member.username }}
+  </div>
+</div>
+
+<div class="alert alert-info d-flex flex-wrap align-items-center gap-2">
+  <i class="bi bi-journal-check fs-5"></i>
+  <div class="me-auto">
+    <strong>{{ hw.title }}</strong> · {{ practice_label }} · {{ hw.start_date }} 至 {{ hw.end_date }}
+  </div>
+  <span class="badge text-bg-light border">共 {{ member.attempt_count }} 次已交卷尝试</span>
+</div>
+
+{% if member.attempts %}
+<div class="card shadow-sm">
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead class="table-light">
+        <tr><th>第几次</th><th>交卷时间</th><th class="text-center">答对 / 总题数</th><th class="text-center">成绩</th><th></th></tr>
+      </thead>
+      <tbody>
+      {% for attempt in member.attempts %}
+        <tr>
+          <td class="fw-semibold">第 {{ attempt.attempt_no }} 次</td>
+          <td class="text-muted small">{{ attempt.created_at or '—' }}</td>
+          <td class="text-center">{{ attempt.correct }} / {{ attempt.total }}</td>
+          <td class="text-center"><span class="badge text-bg-primary">{{ '%.1f'|format(attempt.score) }}</span></td>
+          <td class="text-end">
+            <a class="btn btn-sm btn-outline-primary"
+               href="{{ url_for('result_page', session_id=attempt.session_id) }}">逐题与录音</a>
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% else %}
+<div class="alert alert-light border">这名学生还没有交过这份作业。</div>
+{% endif %}
+{% endblock %}

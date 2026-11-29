@@ -27,6 +27,11 @@
   const practiceType = body.dataset.practiceType;
   if (practiceType !== "read-translate" && practiceType !== "listen-spell") return;
 
+  // 作业尝试：会话由后端在「开始作业」时预先建好，页面 URL 带着 session_id，
+  // base 模板把它渲染到 <body data-session-id>。这时直接复用这一场，
+  // 不能再走 PracticeStore.createSession —— 那会新建一场普通练习，作业的锁定参数就失效了。
+  const presetSessionId = Number(body.dataset.sessionId || 0) || null;
+
   const $ = id => document.getElementById(id);
 
   const CFG = {
@@ -120,7 +125,9 @@
         // 边播边录会把标准音一起录进「我的朗读」，结果页得说清这一轮是怎么录的
         params.overlap_record = overlap;
       }
-      const sess = await PracticeStore.createSession(practiceType, params);
+      const sess = presetSessionId
+        ? { sessionId: presetSessionId }
+        : await PracticeStore.createSession(practiceType, params);
       sessionId = sess.sessionId;
 
       // 带上 session_id：服务器模式下后端把这批词记到会话上，交卷时据此判分

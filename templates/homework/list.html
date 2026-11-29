@@ -1,0 +1,106 @@
+{% extends "base.html" %}
+{% block title %}我的作业 · 英语词汇发音练习平台{% endblock %}
+
+{% block content %}
+<div class="hero">
+  <h1>我的作业</h1>
+  <p class="mb-0 opacity-75">按截止日期从早到晚排列，未完成的最靠前</p>
+</div>
+
+{% if error %}
+<div class="alert alert-warning"><i class="bi bi-exclamation-circle me-1"></i>{{ error }}</div>
+{% endif %}
+
+{% if schema_missing %}
+<div class="alert alert-warning">
+  <i class="bi bi-exclamation-triangle me-2"></i><strong>数据库还没升级。</strong>
+  请联系老师运行 <code>python scripts/init_db.py</code>。
+</div>
+{% endif %}
+
+{% if not homework_rows and not schema_missing %}
+<div class="alert alert-info">
+  <i class="bi bi-info-circle me-2"></i>老师还没有给你所在的班级布置作业。
+  可以先去<a href="{{ url_for('practice') }}" class="alert-link">自由练习</a>。
+</div>
+{% endif %}
+
+{% for status_key, status_label, hint in [
+    ('pending', '未完成', '还没达到老师要求的最少尝试次数'),
+    ('open', '已完成但可继续尝试', '已经完成，还可以继续刷新成绩'),
+    ('done', '已完成且不可继续尝试', '已达到次数上限，或作业已经截止')] %}
+  {% set group = homework_rows | selectattr('status', 'equalto', status_key) | list %}
+  {% if group %}
+  <h2 class="h6 text-muted mt-4 mb-2">
+    <span class="badge {% if status_key == 'pending' %}text-bg-warning{% elif status_key == 'open' %}text-bg-primary{% else %}text-bg-secondary{% endif %} me-1">{{ status_label }}</span>
+    {{ group|length }} 份 · <span class="fw-normal">{{ hint }}</span>
+  </h2>
+  {% for hw in group %}
+  <div class="card shadow-sm mb-3">
+    <div class="card-body">
+      <div class="d-flex flex-wrap align-items-start gap-2">
+        <div class="me-auto">
+          <h3 class="h5 mb-1">{{ hw.title }}</h3>
+          <div class="text-muted small">
+            <span class="badge text-bg-light border me-1">{{ hw.practice_label }}</span>
+            {{ hw.start_date }} 至 {{ hw.end_date }}
+            · 已尝试 {{ hw.attempt_count }} 次（至少 {{ hw.min_attempts }} 次，最多 {{ hw.max_label }}）
+          </div>
+        </div>
+        {% if hw.can_start %}
+        <form method="post" action="{{ url_for('start_homework', homework_id=hw.id) }}">
+          <button class="btn {% if hw.status == 'pending' %}btn-success{% else %}btn-outline-primary{% endif %}" type="submit">
+            <i class="bi bi-play-fill me-1"></i>开始第 {{ hw.attempt_count + 1 }} 次尝试
+          </button>
+        </form>
+        {% else %}
+        <button class="btn btn-secondary" type="button" disabled>现在不能开始</button>
+        {% endif %}
+      </div>
+
+      <div class="row g-2 mt-2">
+        {% for label, value in hw.param_list %}
+        <div class="col-6 col-md-3 col-xl-2">
+          <div class="border rounded px-2 py-1 h-100">
+            <div class="text-muted" style="font-size:.75rem;">{{ label }}</div>
+            <div class="small fw-semibold">{{ value }}</div>
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+
+      {% if hw.blocked_reason %}
+      <div class="alert alert-secondary py-2 mt-3 mb-0 small">
+        <i class="bi bi-lock me-1"></i>{{ hw.blocked_reason }}
+      </div>
+      {% endif %}
+
+      {% if hw.attempts %}
+      <div class="table-responsive mt-3">
+        <table class="table table-sm align-middle mb-0">
+          <thead class="table-light">
+            <tr><th>尝试</th><th>交卷时间</th><th class="text-center">答对 / 总题数</th><th class="text-center">成绩</th><th></th></tr>
+          </thead>
+          <tbody>
+          {% for attempt in hw.attempts %}
+            <tr>
+              <td>第 {{ attempt.attempt_no }} 次</td>
+              <td class="text-muted small">{{ attempt.created_at or '—' }}</td>
+              <td class="text-center">{{ attempt.correct }} / {{ attempt.total }}</td>
+              <td class="text-center"><span class="badge text-bg-light border">{{ '%.1f'|format(attempt.score) }}</span></td>
+              <td class="text-end">
+                <a class="btn btn-sm btn-outline-secondary"
+                   href="{{ url_for('result_page', session_id=attempt.session_id) }}">查看错题与录音</a>
+              </td>
+            </tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
+    </div>
+  </div>
+  {% endfor %}
+  {% endif %}
+{% endfor %}
+{% endblock %}
