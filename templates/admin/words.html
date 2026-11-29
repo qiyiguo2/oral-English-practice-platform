@@ -1,0 +1,111 @@
+{% extends "admin/layout.html" %}
+
+{% macro audio_badge(word, path, slot, label) %}
+{% if path %}
+<span class="badge text-bg-light border me-1 mb-1">
+  <button class="btn btn-sm btn-link p-0 js-play" type="button"
+          data-src="{{ audio_url(path) }}" title="{{ path.split('/')[-1] }}">{{ label }}</button>
+  <button class="btn btn-sm btn-link p-0 ms-1 text-danger js-admin-delete" type="button"
+          data-url="{{ url_for('admin_delete_word_audio', word_id=word.id) }}"
+          data-payload='{{ {"slot": slot}|tojson }}'
+          data-confirm="删除 {{ word.word }} 的{{ label }}音频？文件会移到回收站。">×</button>
+</span>
+{% else %}
+<span class="badge text-bg-light me-1 mb-1 text-muted">{{ label }} 缺失</span>
+{% endif %}
+{% endmacro %}
+
+{% block admin_content %}
+<div class="card mb-3">
+  <div class="card-body">
+    <div class="row g-2 align-items-end">
+      <div class="col-lg-6">
+        <label class="form-label fw-semibold" for="word-search">搜索词库</label>
+        <form class="input-group" method="get" action="{{ url_for('admin_words') }}">
+          <input class="form-control" id="word-search" name="q" value="{{ q }}"
+                 placeholder="单词或中文释义，例如 abandon、放弃">
+          <button class="btn btn-primary" type="submit"><i class="bi bi-search me-1"></i>搜索</button>
+          {% if q %}<a class="btn btn-outline-secondary" href="{{ url_for('admin_words') }}">清空</a>{% endif %}
+        </form>
+      </div>
+      <div class="col-lg-6 text-lg-end text-muted">
+        共 {{ total }} 个词{% if q %}（匹配「{{ q }}」）{% endif %}，第 {{ page }} / {{ pages }} 页
+      </div>
+    </div>
+    <div class="alert alert-info small mt-3 mb-0">
+      <strong>词库音频命名：</strong><code>单词.f.mp3</code>（女声）、<code>单词.m.mp3</code>（男声），
+      或 <code>单词.mp3</code>（单轨，老教材 3A 的方式）。一次传一个文件：
+      名字里带 <code>.f</code>/<code>.m</code> 就存成对应性别，否则存成单轨。
+      文件名里的单词和这一行的单词对不上时会被拦下并给出最接近的词；
+      确认无误可以点「仍然上传」，系统会按行内的正确单词改名保存。
+    </div>
+  </div>
+</div>
+
+<div class="table-responsive">
+  <table class="table table-sm table-hover align-middle">
+    <thead>
+      <tr>
+        <th style="width:16%">单词</th>
+        <th style="width:23%">中文释义（可直接改）</th>
+        <th style="width:20%">现有音频</th>
+        <th style="width:27%">上传音频</th>
+        <th style="width:14%">分类</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for word in words %}
+      <tr>
+        <td>
+          <div class="fw-semibold">{{ word.word }}</div>
+          <div class="text-muted small">{{ word.phonetic or '无音标' }}</div>
+        </td>
+        <td>
+          <form class="js-admin-form d-flex gap-1"
+                action="{{ url_for('admin_update_word_meaning', word_id=word.id) }}">
+            <input class="form-control form-control-sm" name="meaning_cn" required
+                   maxlength="500" value="{{ word.meaning_cn or '' }}">
+            <button class="btn btn-sm btn-outline-primary" type="submit">保存</button>
+          </form>
+        </td>
+        <td>
+          {{ audio_badge(word, word.audio_f, "f", "女") }}
+          {{ audio_badge(word, word.audio_m, "m", "男") }}
+          {{ audio_badge(word, word.audio_path, "single", "单轨") }}
+        </td>
+        <td>
+          <form class="js-admin-upload d-flex gap-1"
+                action="{{ url_for('admin_upload_word_audio', word_id=word.id) }}"
+                enctype="multipart/form-data">
+            <input class="form-control form-control-sm" type="file" name="audio" required
+                   accept=".wav,.mp3,audio/wav,audio/mpeg"
+                   title="命名示例：{{ word.word }}.f.mp3 / {{ word.word }}.m.mp3 / {{ word.word }}.mp3">
+            <button class="btn btn-sm btn-outline-primary" type="submit">上传</button>
+          </form>
+          <div class="form-text">建议命名：{{ word.word }}.f.mp3 / {{ word.word }}.m.mp3</div>
+        </td>
+        <td>
+          {% if word.category %}
+          <span class="badge text-bg-secondary">{{ word.category }}</span>
+          {% else %}
+          <span class="text-muted small">—</span>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if not words %}
+<div class="alert alert-light border">没有匹配的单词。</div>
+{% endif %}
+
+<nav class="d-flex justify-content-between align-items-center">
+  <a class="btn btn-outline-secondary btn-sm {% if page <= 1 %}disabled{% endif %}"
+     href="{{ url_for('admin_words', q=q, page=page-1) if page > 1 else '#' }}">上一页</a>
+  <span class="text-muted small">第 {{ page }} / {{ pages }} 页</span>
+  <a class="btn btn-outline-secondary btn-sm {% if page >= pages %}disabled{% endif %}"
+     href="{{ url_for('admin_words', q=q, page=page+1) if page < pages else '#' }}">下一页</a>
+</nav>
+{% endblock %}
