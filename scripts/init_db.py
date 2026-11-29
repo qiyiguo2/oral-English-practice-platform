@@ -47,6 +47,9 @@ CREATE TABLE IF NOT EXISTS users (
     id            INTEGER PRIMARY KEY AUTOINCREMENT,
     username      TEXT    UNIQUE NOT NULL,
     password_hash TEXT    NOT NULL,
+    -- 会话版本号：登录时写进 cookie，之后每次请求核对；退出登录 / 改密码时 +1，
+    -- 之前签发的 cookie 立刻作废（issue #9）。Flask 的签名 cookie 本身无法吊销。
+    session_version INTEGER NOT NULL DEFAULT 0,
     nickname      TEXT,
     default_count INTEGER NOT NULL DEFAULT 20,   -- 默认练习题量
     time_limit    REAL    NOT NULL DEFAULT 1,    -- 近似音每题限时秒数
@@ -833,6 +836,18 @@ def migrate_sessions_questions_column(conn):
         print("已为 practice_sessions 表补上 questions_json 列")
 
 
+def migrate_users_session_version_column(conn):
+    """给老库的 users 补 session_version（issue #9）。
+
+    初值 0；代码里读不到这一列时也按 0 处理（见 app.current_user），
+    所以「先把代码放上去、还没来得及跑 init_db」这段时间不会有登录被误杀的 500。
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "session_version" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN session_version INTEGER NOT NULL DEFAULT 0")
+        print("已为 users 表补上 session_version 列")
+
+
 def backup_before_reset(conn):
     """--reset 之前把库和录音目录都留一份，返回 (库备份路径, 录音挪到的路径)，没有的项为 None。
 
@@ -899,6 +914,8 @@ def init_db(reset=False):
     migrate_users_rhythm_columns(conn)
     # 后端判分要的出题快照列，同样只能靠 ALTER 给老库补上
     migrate_sessions_questions_column(conn)
+    # 退出登录 / 改密码要让旧 cookie 失效（issue #9），老库靠这里补列
+    migrate_users_session_version_column(conn)
 
     words = seed_words(conn)
     scan_vowel_audio(conn)
