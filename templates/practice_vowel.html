@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% block body_attrs %}data-session-id="{{ homework_session or '' }}"{% endblock %}
 {% block title %}近似音区分 · 英语词汇发音练习平台{% endblock %}
 
 {% block content %}
@@ -7,6 +8,27 @@
   <p class="mb-0 opacity-75">听音频，点屏幕上编号 1 / 2 的卡片，判断刚才读的是哪个词</p>
 </div>
 
+{% if homework %}
+<div class="alert alert-info shadow-sm">
+  <div class="d-flex flex-wrap align-items-center gap-2">
+    <i class="bi bi-journal-check fs-4"></i>
+    <div class="me-auto">
+      <strong>作业：{{ homework.title }}</strong>
+      <div class="small">
+        第 {{ homework_attempt }} 次尝试 · 截止 {{ homework.end_date }} ·
+        本次练习的参数由老师固定，学生不能修改
+      </div>
+    </div>
+    <a class="btn btn-sm btn-outline-secondary" href="{{ url_for('student_homework') }}">返回作业列表</a>
+  </div>
+  <div class="d-flex flex-wrap gap-2 mt-2">
+    {% for label, value in homework.param_list %}
+    <span class="badge text-bg-light border">{{ label }}：{{ value }}</span>
+    {% endfor %}
+  </div>
+</div>
+{% endif %}
+
 <!-- 1. 设置 -->
 <div class="card shadow-sm" id="setup">
   <div class="card-body">
@@ -14,12 +36,16 @@
     <div class="row g-3">
       <div class="col-md-6">
         <label class="form-label" for="group_key">近似音组</label>
-        <select class="form-select" id="group_key">
+        <select class="form-select" id="group_key" {% if homework %}disabled{% endif %}>
           {% for g in vowel_groups %}
           <option value="{{ g.group_key }}"
                   data-word-pairs="{{ g.pair_count }}"
                   data-sentence-pairs="{{ g.sentence_pair_count }}"
-                  {{ 'selected' if request.args.get('group') == g.group_key }}>
+                  {% if homework %}
+                  {{ 'selected' if homework_params.group_key == g.group_key }}
+                  {% else %}
+                  {{ 'selected' if request.args.get('group') == g.group_key }}
+                  {% endif %}>
             {{ g.group_key }} — {{ g.label }}（{{ g.pair_count }} 组对立对{% if g.sentence_pair_count %}，句子 {{ g.sentence_pair_count }} 组{% endif %}）
           </option>
           {% endfor %}
@@ -28,21 +54,27 @@
       <div class="col-md-3">
         <label class="form-label" for="count">题目数量</label>
         <input type="number" class="form-control" id="count" min="1" max="100" inputmode="numeric"
-               value="{{ defaults.count }}">
+               value="{{ homework_params.count if homework else defaults.count }}"
+               {% if homework %}disabled{% endif %}>
       </div>
       <div class="col-md-3">
         <label class="form-label" for="time_limit">每题限时（秒）</label>
         <input type="number" class="form-control" id="time_limit" min="1" max="30" step="0.1"
-               inputmode="decimal" value="{{ defaults.time_limit }}">
+               inputmode="decimal"
+               value="{{ homework_params.time_limit if homework else defaults.time_limit }}"
+               {% if homework %}disabled{% endif %}>
       </div>
 
       <div class="col-md-6">
         <label class="form-label">练习类型</label>
         <div class="btn-group d-flex" role="group">
-          <input type="radio" class="btn-check" name="mode" id="mode_word" value="word" checked>
+          <input type="radio" class="btn-check" name="mode" id="mode_word" value="word"
+                 {% if not homework or homework_params.mode == 'word' %}checked{% endif %}
+                 {% if homework %}disabled{% endif %}>
           <label class="btn btn-outline-warning" for="mode_word">单词练习</label>
           <input type="radio" class="btn-check" name="mode" id="mode_sentence" value="sentence"
-                 {{ 'disabled' if not modes.sentence }}>
+                 {% if homework and homework_params.mode == 'sentence' %}checked{% endif %}
+                 {% if not modes.sentence or homework %}disabled{% endif %}>
           <label class="btn btn-outline-warning" for="mode_sentence">句子练习</label>
         </div>
         <div class="form-text" id="mode-hint">
@@ -60,12 +92,17 @@
 
     <div class="alert alert-secondary mt-3 mb-3 py-2 small">
       <i class="bi bi-info-circle me-1"></i>
+      {% if homework %}
+      作业的近似音组、题型、题量和每题限时已经由老师固定，不能修改。
+      开始后直接<strong>点屏幕上的 1 号 / 2 号卡片</strong>作答。
+      {% else %}
       开始后直接<strong>点屏幕上的 1 号 / 2 号卡片</strong>作答，手机上不用找键盘；
       用电脑可以按键盘 <kbd>1</kbd> <kbd>2</kbd>。每题限时到点未作答会记为「无回答」，
       判完立刻进入下一题。
+      {% endif %}
     </div>
     <button class="btn btn-warning w-100 py-2" id="btn-start">
-      <i class="bi bi-play-fill me-2"></i>开始练习
+      <i class="bi bi-play-fill me-2"></i>{% if homework %}开始第 {{ homework_attempt }} 次尝试{% else %}开始练习{% endif %}
     </button>
   </div>
 </div>

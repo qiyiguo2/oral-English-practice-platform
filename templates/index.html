@@ -7,6 +7,21 @@
   <p class="mb-0 opacity-75">练近似音辨听 · 练看词写译 · 练听音拼写，并可回放自己的朗读与标准发音对比</p>
 </div>
 
+{% if not local_mode and current_user and pending_homework %}
+<div class="card shadow-sm mb-4 border-danger" style="border-left-width:6px!important;">
+  <div class="card-body d-flex flex-wrap align-items-center gap-3">
+    <i class="bi bi-journal-check fs-2 text-danger"></i>
+    <div class="me-auto">
+      <div class="fw-semibold">你有作业待完成</div>
+      <div class="text-muted small">
+        还有 {{ pending_homework }} 份作业没完成，按截止时间从早到晚排在作业页里。
+      </div>
+    </div>
+    <a class="btn btn-danger" href="{{ url_for('student_homework') }}">查看作业</a>
+  </div>
+</div>
+{% endif %}
+
 {% if not local_mode and current_user %}
 <div class="card shadow-sm mb-4 {% if current_user.is_admin %}border-warning{% else %}border-primary{% endif %}"
      style="border-left-width:6px!important;">

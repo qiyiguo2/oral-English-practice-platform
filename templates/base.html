@@ -29,6 +29,9 @@
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('account') }}">我的数据</a></li>
         {% elif current_user %}
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('practice') }}">练习</a></li>
+        {% if not current_user.is_admin %}
+        <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('student_homework') }}">作业</a></li>
+        {% endif %}
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('settings') }}">设置</a></li>
         <li class="nav-item"><a class="nav-link text-white-50" href="{{ url_for('account') }}">账号</a></li>
         {% if current_user.is_admin %}

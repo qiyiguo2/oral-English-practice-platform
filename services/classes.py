@@ -13,10 +13,10 @@
 成绩口径：
 - 平均正确率 = 所有已交卷练习的 SUM(correct_count) / SUM(total)，不是各场
   正确率的简单平均（短练习和长练习权重一样才奇怪）。
-- 作业总分 = 每次作业的个人平均分之和。issue #16 还没落库，所以这里先查
-  practice_sessions 有没有 homework_id 列：有就按 homework_id 分组算平均分
-  再求和（#16 计划用同一列标记作业会话），没有就返回 0。这样 #16 实现后
-  不用改这里的调用方。
+- 作业总分 = 已确认作业的个人成绩之和。每份作业的个人成绩按老师确认时锁定的
+  口径算（全部尝试平均，或最高 n 次平均）；还没确认计算方法的作业不参与总成绩，
+  这与确认页上的提示一致。#16 之前 practice_sessions 没有 homework_id 列，
+  这里直接返回 0；加了列之后自动开始统计，调用方不用改。
 """
 import datetime
 import re
@@ -121,26 +121,55 @@ def _homework_column(conn):
 
 
 def homework_totals(conn, user_ids):
-    """user_id → 作业总分（每次作业个人平均分之和）。
+    """user_id → 作业总分（已确认作业的个人成绩之和）。
 
-    #16 落库前 practice_sessions 没有 homework_id，直接返回空 dict；调用方
-    按 0 显示。以后 #16 把作业会话写进 practice_sessions 并打上 homework_id，
-    这里自动开始出数，不需要改班级页。
+    个人成绩按确认时锁定的口径：score_method='best' 取最高的 best_n 次尝试的
+    平均分，否则取全部尝试的平均分。未确认的作业不参与总成绩。
+    老库只有 homework_id 列、作业表还没建时，退回原来的「全部尝试平均」。
     """
     if not user_ids or not _homework_column(conn):
         return {}
     placeholders = ",".join("?" for _ in user_ids)
-    rows = conn.execute(
-        "SELECT user_id, homework_id, "
-        "       AVG(CASE WHEN total > 0 THEN correct_count * 100.0 / total ELSE 0 END) AS avg_score "
-        "FROM practice_sessions "
-        "WHERE finished = 1 AND homework_id IS NOT NULL AND user_id IN (%s) "
-        "GROUP BY user_id, homework_id" % placeholders,
-        list(user_ids),
-    ).fetchall()
-    totals = {}
+    try:
+        rows = conn.execute(
+            "SELECT s.user_id, s.homework_id, s.total, s.correct_count, "
+            "       h.score_method, h.best_n "
+            "FROM practice_sessions s JOIN homework h ON h.id = s.homework_id "
+            "WHERE s.finished = 1 AND h.confirmed_at IS NOT NULL "
+            "  AND s.user_id IN (%s)" % placeholders,
+            list(user_ids),
+        ).fetchall()
+    except sqlite3.OperationalError:
+        # 只有列、没有表（升级只跑了一半）：仍按旧口径出数，不让班级页 500
+        rows = conn.execute(
+            "SELECT user_id, homework_id, "
+            "       AVG(CASE WHEN total > 0 THEN correct_count * 100.0 / total ELSE 0 END) AS avg_score "
+            "FROM practice_sessions "
+            "WHERE finished = 1 AND homework_id IS NOT NULL AND user_id IN (%s) "
+            "GROUP BY user_id, homework_id" % placeholders,
+            list(user_ids),
+        ).fetchall()
+        totals = {}
+        for row in rows:
+            totals[row["user_id"]] = totals.get(row["user_id"], 0.0) + (row["avg_score"] or 0.0)
+        return {uid: round(score, 1) for uid, score in totals.items()}
+
+    buckets = {}
     for row in rows:
-        totals[row["user_id"]] = totals.get(row["user_id"], 0.0) + (row["avg_score"] or 0.0)
+        total = row["total"] or 0
+        score = row["correct_count"] * 100.0 / total if total else 0.0
+        bucket = buckets.setdefault(
+            (row["user_id"], row["homework_id"]),
+            {"scores": [], "method": row["score_method"], "best_n": row["best_n"]})
+        bucket["scores"].append(score)
+
+    totals = {}
+    for (user_id, _), bucket in buckets.items():
+        scores = bucket["scores"]
+        if bucket["method"] == "best" and bucket["best_n"]:
+            scores = sorted(scores, reverse=True)[:int(bucket["best_n"])]
+        if scores:
+            totals[user_id] = totals.get(user_id, 0.0) + sum(scores) / len(scores)
     return {uid: round(score, 1) for uid, score in totals.items()}
 
 

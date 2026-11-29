@@ -70,15 +70,21 @@
     const params = readParams();
     $("btn-start").disabled = true;
     try {
+      // 作业尝试：会话由后端在「开始作业」时先建好，页面带着 session_id 进来，
+      // 这里直接复用；再新建一场会把这次尝试绕到作业锁定参数之外。
+      const presetSessionId = Number(document.body.dataset.sessionId || 0) || null;
       // 会话落在哪儿由 PracticeStore 决定：服务器模式写库，本地模式写 IndexedDB
-      const sess = await PracticeStore.createSession("vowel", params);
+      const sess = presetSessionId
+        ? { sessionId: presetSessionId }
+        : await PracticeStore.createSession("vowel", params);
       sessionId = sess.sessionId;
 
       // 带上 session_id：服务器模式下后端把这批题和标准答案记到会话上，交卷时据此判分
       const data = await Common.api("/api/vowel/questions", { ...params, session_id: sessionId });
       questions = data.questions;
       mode = data.mode || params.mode;
-      timeLimit = params.time_limit;
+      // 作业会话的限时以后端返回的为准（老师定的），普通练习才用输入框的值
+      timeLimit = Number(data.time_limit) || params.time_limit;
       if (!questions.length) throw new Error("没有抽到题目");
 
       $("setup").classList.add("d-none");

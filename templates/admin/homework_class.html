@@ -1,0 +1,73 @@
+{% extends "admin/layout.html" %}
+{% block title %}{{ cls.name }} · {{ hw.title }}{% endblock %}
+
+{% block admin_content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <div class="me-auto">
+    <div class="text-muted small mb-1">
+      <a href="{{ url_for('admin_homework') }}" class="text-decoration-none">作业布置</a> /
+      <a href="{{ url_for('admin_homework_stats', homework_id=hw.id) }}" class="text-decoration-none">{{ hw.title }}</a> /
+      {{ cls.name }}
+    </div>
+    <h2 class="h4 mb-1">{{ cls.name }}</h2>
+    <div class="text-muted small">
+      {{ hw.practice_label }} · {{ config.method_label }} · 达标分数 {{ '%g'|format(config.pass_score) }}
+    </div>
+  </div>
+  <div class="btn-group" role="group" aria-label="排序方式">
+    <a class="btn btn-sm {% if sort != 'score' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+       href="{{ url_for('admin_homework_class', homework_id=hw.id, class_id=cls.id, sort='seat', method=config.method, best_n=config.best_n, pass_score=config.pass_score) }}">按座位号</a>
+    <a class="btn btn-sm {% if sort == 'score' %}btn-primary{% else %}btn-outline-primary{% endif %}"
+       href="{{ url_for('admin_homework_class', homework_id=hw.id, class_id=cls.id, sort='score', method=config.method, best_n=config.best_n, pass_score=config.pass_score) }}">按成绩</a>
+  </div>
+</div>
+
+<div class="row g-3 mb-3">
+  <div class="col-md-4">
+    <div class="stat-box"><div class="value">{{ cls.completed }} / {{ cls.expected }}</div><div class="label">实际完成 / 期望完成</div></div>
+  </div>
+  <div class="col-md-4">
+    <div class="stat-box"><div class="value">{% if cls.average is not none %}{{ '%.1f'|format(cls.average) }}{% else %}—{% endif %}</div><div class="label">已完成学生的平均分</div></div>
+  </div>
+  <div class="col-md-4">
+    <div class="stat-box"><div class="value">{{ cls.pass_count }} / {{ cls.completed }}</div><div class="label">达标人数 / 已完成人数</div></div>
+  </div>
+</div>
+
+<div class="card shadow-sm">
+  <div class="table-responsive">
+    <table class="table table-hover align-middle mb-0">
+      <thead class="table-light">
+        <tr>
+          <th>座位</th><th>姓名</th><th class="text-center">尝试次数</th>
+          <th class="text-center">平均成绩</th><th class="text-center">达标</th><th>状态</th><th></th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for member in members %}
+        <tr>
+          <td class="fw-semibold">{{ member.seat_no }}</td>
+          <td>
+            <a class="text-decoration-none" href="{{ url_for('admin_homework_student', homework_id=hw.id, member_id=member.id) }}">{{ member.full_name }}</a>
+            <div class="text-muted small">{{ member.student_no }}{% if member.department %} · {{ member.department }}{% endif %}</div>
+          </td>
+          <td class="text-center">{{ member.attempt_count }}</td>
+          <td class="text-center">{% if member.final is not none %}{{ '%.1f'|format(member.final) }}{% else %}—{% endif %}</td>
+          <td class="text-center">
+            {% if member.completed %}
+              {% if member.passed %}<span class="badge text-bg-success">达标</span>{% else %}<span class="badge text-bg-secondary">未达标</span>{% endif %}
+            {% else %}<span class="text-muted small">未完成</span>{% endif %}
+          </td>
+          <td><span class="badge text-bg-light border">{{ member.status_label }}</span></td>
+          <td class="text-end">
+            <a class="btn btn-sm btn-outline-primary" href="{{ url_for('admin_homework_student', homework_id=hw.id, member_id=member.id) }}">尝试记录</a>
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="7" class="text-muted text-center py-4">这个班还没有学生。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
