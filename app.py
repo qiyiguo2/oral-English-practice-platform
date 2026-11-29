@@ -497,7 +497,7 @@ def practice_vowel():
         modes=practice.VOWEL_MODES,
         defaults={
             "count": practice_profile()["default_count"],
-            "time_limit": practice_profile()["time_limit"],
+            "time_limit": time_limit_value(practice_profile()),
             # 没有 voice：近似音每题随机抽男声/女声，账号里的旧设置不再参与出题
         },
     )
@@ -506,6 +506,18 @@ def practice_vowel():
 def _fmt_seconds(value):
     """输入框里的数：5.0 写成 5、1.50 写成 1.5。挂一串 .0 既难看也更占地方。"""
     return f"{round(float(value), 2):g}"
+
+
+def time_limit_value(user):
+    """近似音每题限时在输入框里该显示几秒（夹到 1–30）。
+
+    老账号可能存着 0.2 这种低于现在下限的值：直接原样渲染的话，输入框的 value
+    小于 min，浏览器会拦下整张设置表单，学生怎么点保存都没反应。所以显示前先夹。
+    """
+    try:
+        return max(1, min(30, float(user["time_limit"])))
+    except (KeyError, TypeError, ValueError):
+        return config.DEFAULT_TIME_LIMIT
 
 
 def rhythm_defaults(user=None):
@@ -629,6 +641,7 @@ def settings():
             message = f"保存失败：{exc}"
         refresh_current_user()
     user = auth.get_user(current_user()["id"])
+    user["time_limit"] = time_limit_value(user)     # 老账号的 0.2 显示成 1，理由见 time_limit_value
     return render_template("settings.html", user=user, message=message,
                            rhythm=rhythm_defaults(user),
                            overlap=overlap_default(user))
