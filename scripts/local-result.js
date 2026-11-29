@@ -189,6 +189,15 @@
     $("page-title").textContent = `${TYPE_NAME[session.practice_type] || "练习"} · 练习结果`;
     $("session-time").textContent = session.created_at || "";
 
+    // 结算页直接重开同一种练习：三种练习的地址由模板给（url_for），
+    // 这里只按会话类型挑一个，避免在 JS 里另写一套路由。
+    const retryHref = {
+      vowel: pageData.dataset.retryVowel,
+      "read-translate": pageData.dataset.retryReadTranslate,
+      "listen-spell": pageData.dataset.retryListenSpell,
+    }[session.practice_type];
+    if (retryHref) $("retry-practice").href = retryHref;
+
     $("stat-total").textContent = session.total;
     $("stat-correct").textContent = session.correct_count;
     $("stat-wrong").textContent = session.wrong_count;

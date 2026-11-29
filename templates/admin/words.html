@@ -15,7 +15,75 @@
 {% endif %}
 {% endmacro %}
 
+{% macro pager(position, q, page, pages) %}
+<nav class="d-flex flex-wrap justify-content-between align-items-center gap-2 {% if position == 'top' %}mb-3{% else %}mt-3{% endif %}"
+     aria-label="词库翻页（{{ '顶部' if position == 'top' else '底部' }}）">
+  <div class="d-flex gap-2">
+    <a class="btn btn-outline-secondary btn-sm {% if page <= 1 %}disabled{% endif %}"
+       href="{{ url_for('admin_words', q=q, page=page-1) if page > 1 else '#' }}">上一页</a>
+    <a class="btn btn-outline-secondary btn-sm {% if page >= pages %}disabled{% endif %}"
+       href="{{ url_for('admin_words', q=q, page=page+1) if page < pages else '#' }}">下一页</a>
+    <span class="text-muted small align-self-center">第 {{ page }} / {{ pages }} 页</span>
+  </div>
+  <form class="d-flex align-items-center gap-2" method="get" action="{{ url_for('admin_words') }}">
+    {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+    <label class="small text-muted mb-0" for="page-jump-{{ position }}">跳至</label>
+    <input class="form-control form-control-sm" id="page-jump-{{ position }}" type="number"
+           name="page" min="1" max="{{ pages }}" value="{{ page }}" style="width:5.5rem" required>
+    <span class="small text-muted">/ {{ pages }} 页</span>
+    <button class="btn btn-sm btn-outline-secondary" type="submit">跳转</button>
+  </form>
+</nav>
+{% endmacro %}
+
 {% block admin_content %}
+{% if error %}
+<div class="alert alert-warning"><i class="bi bi-exclamation-circle me-1"></i>{{ error }}</div>
+{% endif %}
+{% if created %}
+<div class="alert alert-success">
+  <i class="bi bi-check-circle me-1"></i>已新增「{{ created }}」，现在可以在下表里给它上传音频。
+</div>
+{% endif %}
+
+<div class="card mb-3">
+  <div class="card-body">
+    <h2 class="h6 mb-3">新增单词</h2>
+    <form class="row g-2 align-items-end" method="post" action="{{ url_for('admin_create_word') }}">
+      {% if q %}<input type="hidden" name="q" value="{{ q }}">{% endif %}
+      <div class="col-md-2">
+        <label class="form-label" for="new-word">单词</label>
+        <input class="form-control" id="new-word" name="word" required maxlength="64"
+               placeholder="例如 abandon">
+      </div>
+      <div class="col-md-2">
+        <label class="form-label" for="new-phonetic">音标（可选）</label>
+        <input class="form-control" id="new-phonetic" name="phonetic" maxlength="100"
+               placeholder="/əˈbændən/">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="new-meaning">中文释义</label>
+        <input class="form-control" id="new-meaning" name="meaning_cn" required maxlength="500"
+               placeholder="放弃；抛弃">
+      </div>
+      <div class="col-md-3">
+        <label class="form-label" for="new-example">例句（可选）</label>
+        <input class="form-control" id="new-example" name="example" maxlength="500"
+               placeholder="He abandoned the plan.">
+      </div>
+      <div class="col-md-2">
+        <button class="btn btn-primary w-100" type="submit">
+          <i class="bi bi-plus-lg me-1"></i>新增单词
+        </button>
+      </div>
+    </form>
+    <div class="form-text mt-1">
+      单词会立刻进入词库和练习抽题范围；音频先空着也能练，练习页会用浏览器语音合成兜底，
+      建议随后在下表上传真人朗读。同名单词（不区分大小写）不能重复添加。
+    </div>
+  </div>
+</div>
+
 <div class="card mb-3">
   <div class="card-body">
     <div class="row g-2 align-items-end">
@@ -41,6 +109,8 @@
     </div>
   </div>
 </div>
+
+{% if total %}{{ pager('top', q, page, pages) }}{% endif %}
 
 <div class="table-responsive">
   <table class="table table-sm table-hover align-middle">
@@ -101,11 +171,5 @@
 <div class="alert alert-light border">没有匹配的单词。</div>
 {% endif %}
 
-<nav class="d-flex justify-content-between align-items-center">
-  <a class="btn btn-outline-secondary btn-sm {% if page <= 1 %}disabled{% endif %}"
-     href="{{ url_for('admin_words', q=q, page=page-1) if page > 1 else '#' }}">上一页</a>
-  <span class="text-muted small">第 {{ page }} / {{ pages }} 页</span>
-  <a class="btn btn-outline-secondary btn-sm {% if page >= pages %}disabled{% endif %}"
-     href="{{ url_for('admin_words', q=q, page=page+1) if page < pages else '#' }}">下一页</a>
-</nav>
+{% if total %}{{ pager('bottom', q, page, pages) }}{% endif %}
 {% endblock %}

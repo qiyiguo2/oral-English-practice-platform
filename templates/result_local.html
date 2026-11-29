@@ -13,7 +13,10 @@
   换设备、换浏览器或清除浏览数据之前，请先在<a href="{{ url_for('account') }}">我的数据</a>里导出备份。
 </div>
 
-<div id="page-data" class="d-none" data-session-id="{{ session_id }}"></div>
+<div id="page-data" class="d-none" data-session-id="{{ session_id }}"
+     data-retry-vowel="{{ url_for('practice_vowel') }}"
+     data-retry-read-translate="{{ url_for('practice_read_translate') }}"
+     data-retry-listen-spell="{{ url_for('practice_listen_spell') }}"></div>
 
 <div id="loading" class="text-center py-5">
   <div class="spinner-border" role="status"></div>
@@ -55,7 +58,10 @@
     </div>
   </div>
 
-  <a href="{{ url_for('practice') }}" class="btn btn-primary"><i class="bi bi-arrow-repeat me-2"></i>再练一轮</a>
+  <a id="retry-practice" href="{{ url_for('practice') }}" class="btn btn-primary">
+    <i class="bi bi-arrow-repeat me-2"></i>再次尝试此练习
+  </a>
+  <a href="{{ url_for('practice') }}" class="btn btn-outline-secondary">换个练习</a>
   <a href="{{ url_for('account') }}" class="btn btn-outline-secondary">我的数据</a>
 </div>
 {% endblock %}

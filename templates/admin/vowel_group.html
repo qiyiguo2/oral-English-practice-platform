@@ -106,12 +106,12 @@
   </div>
 </form>
 
-<h3 class="h6 mt-4">句子音频</h3>
+<h3 class="h6 mt-4">句子题与音频</h3>
 {% if sentence_rows %}
 <div class="table-responsive">
   <table class="table table-sm table-hover align-middle">
     <thead>
-      <tr><th style="width:80px">题号</th><th style="width:70px">选项</th><th>整句</th>
+      <tr><th style="width:80px">题号</th><th style="width:70px">选项</th><th style="width:140px">单词</th><th>整句</th>
           <th style="width:22%">女声</th><th style="width:22%">男声</th></tr>
     </thead>
     <tbody>
@@ -119,6 +119,7 @@
       <tr>
         <td>{{ row.item_no }}</td>
         <td>{{ row.option_no }}</td>
+        <td class="fw-semibold">{{ row.word }}</td>
         <td class="small">{{ row.sentence }}</td>
         {% set payload_f = {"kind": "sentence", "group_key": group.group_key, "item_no": row.item_no, "option_no": row.option_no, "voice": "f"} %}
         {% set payload_m = {"kind": "sentence", "group_key": group.group_key, "item_no": row.item_no, "option_no": row.option_no, "voice": "m"} %}
@@ -130,20 +131,18 @@
   </table>
 </div>
 {% else %}
-<div class="alert alert-light border">这一组还没有句子音频。</div>
+<div class="alert alert-light border">这一组还没有句子题。</div>
 {% endif %}
 
 <form class="js-admin-upload border rounded bg-light p-3"
       action="{{ url_for('admin_upload_vowel_audio') }}" enctype="multipart/form-data">
   <input type="hidden" name="kind" value="sentence">
   <input type="hidden" name="group_key" value="{{ group.group_key }}">
-  {% if item_choices %}
   <div class="row g-2 align-items-end">
     <div class="col-md-2">
       <label class="form-label">题号</label>
-      <select class="form-select" name="item_no">
-        {% for n in item_nos %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
-      </select>
+      <input class="form-control" type="number" name="item_no" min="1" max="999"
+             value="{{ next_sentence }}" required>
     </div>
     <div class="col-md-2">
       <label class="form-label">选项</label>
@@ -151,12 +150,16 @@
         <option value="1">1</option><option value="2">2</option>
       </select>
     </div>
-    <div class="col-md-3">
+    <div class="col-md-2">
+      <label class="form-label">选项单词</label>
+      <input class="form-control" name="word" maxlength="64" placeholder="新题必填，如 live">
+    </div>
+    <div class="col-md-2">
       <label class="form-label">整句文本</label>
       <input class="form-control" name="sentence" required maxlength="500"
-             placeholder="例如 She will leave tomorrow.">
+             placeholder="例如 They live here.">
     </div>
-    <div class="col-md-3">
+    <div class="col-md-2">
       <label class="form-label">句子音频</label>
       <input class="form-control" type="file" name="audio" required
              accept=".wav,.mp3,audio/wav,audio/mpeg">
@@ -166,11 +169,10 @@
     </div>
   </div>
   <div class="form-text mt-1">
-    句子必须挂在已有的单词题上（先上传该题两个选项的单词音频），文件名里的
-    题号、选项和单词也要和这一题一致。
+    可以新建题目：填一个还没用过的题号、选项单词、整句，再传音频，不必先有对应的单词题。
+    新题号要两个选项各传一次（第二个选项把下拉改成 2，<strong>题号不变</strong>）；
+    补另一个性别时单词框可以留空。已有单词题的题号也可以留空单词框，沿用单词题里的词。
+    文件名按 <code>题号.选项-单词.性别.wav/mp3</code> 命名；男女声各传一次就齐全。
   </div>
-  {% else %}
-  <div class="text-muted">先上传单词音频，句子音频才有可挂靠的题目。</div>
-  {% endif %}
 </form>
 {% endblock %}

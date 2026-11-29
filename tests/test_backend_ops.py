@@ -355,6 +355,46 @@ class TestVowelAndSentencePruning(ScanTestCase):
         self.assertEqual(conn.execute("SELECT COUNT(*) FROM vowel_items").fetchone()[0], 0)
 
 
+class TestAdminSentenceSurvivesScan(ScanTestCase):
+    """老师新建的句子题只存在库里，init_db 按磁盘重建时不能把它扫掉。"""
+
+    def test_sentence_text_and_word_fall_back_to_the_database(self):
+        conn = self.conn()
+        gid = conn.execute(
+            "INSERT INTO vowel_groups(group_key, label) VALUES('admin-set', '老师新开')"
+        ).lastrowid
+        conn.execute(
+            "INSERT INTO sentence_items(group_id, item_no, option_no, word, sentence, "
+            "audio_f, audio_m) VALUES(?, 7, 1, 'live', 'They live here.', "
+            "'static/audio/sentence/admin-set/7.1-live.f.mp3', NULL)",
+            (gid,))
+        conn.commit()
+        self.make_file(os.path.join(self.sentence_dir, "admin-set"), "7.1-live.f.mp3")
+
+        with quiet(), mock.patch.object(init_db, "load_sentence_texts", return_value={}):
+            registered, missing = init_db.scan_sentence_audio(conn)
+        self.assertEqual((registered, missing), (1, 0))
+        row = conn.execute("SELECT word, sentence, audio_f, audio_m FROM sentence_items").fetchone()
+        self.assertEqual(tuple(row), ("live", "They live here.",
+                                      "static/audio/sentence/admin-set/7.1-live.f.mp3", None))
+
+        # 以后补上男声，扫描会把两轨合成同一行；整句文本仍取库里的
+        self.make_file(os.path.join(self.sentence_dir, "admin-set"), "7.1-live.m.mp3")
+        with quiet(), mock.patch.object(init_db, "load_sentence_texts", return_value={}):
+            init_db.scan_sentence_audio(conn)
+        row = conn.execute("SELECT word, sentence, audio_f, audio_m FROM sentence_items").fetchone()
+        self.assertEqual(row["sentence"], "They live here.")
+        self.assertTrue(row["audio_f"].endswith("7.1-live.f.mp3"))
+        self.assertTrue(row["audio_m"].endswith("7.1-live.m.mp3"))
+
+        # 音频删了，句子题也要跟着消失，不留下永远播不出声的行
+        os.remove(os.path.join(self.sentence_dir, "admin-set", "7.1-live.f.mp3"))
+        os.remove(os.path.join(self.sentence_dir, "admin-set", "7.1-live.m.mp3"))
+        with quiet(), mock.patch.object(init_db, "load_sentence_texts", return_value={}):
+            init_db.scan_sentence_audio(conn)
+        self.assertEqual(conn.execute("SELECT COUNT(*) FROM sentence_items").fetchone()[0], 0)
+
+
 class TestQuiz3000Pruning(ScanTestCase):
 
     def write_word_list(self, *words):

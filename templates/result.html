@@ -156,8 +156,25 @@
   </div>
 </div>
 
-<a href="{{ url_for('practice') }}" class="btn btn-primary"><i class="bi bi-arrow-repeat me-2"></i>再练一轮</a>
-<a href="{{ url_for('account') }}" class="btn btn-outline-secondary">返回账号页</a>
+{% set retry_endpoints = {'vowel': 'practice_vowel', 'read-translate': 'practice_read_translate', 'listen-spell': 'practice_listen_spell'} %}
+<div class="d-flex flex-wrap gap-2">
+  {% if homework_retry %}
+    {% if homework_retry.can_start %}
+    <form method="post" action="{{ url_for('start_homework', homework_id=homework_retry.homework_id) }}">
+      <button class="btn btn-primary" type="submit">
+        <i class="bi bi-arrow-repeat me-2"></i>再次尝试此作业（第 {{ homework_retry.attempt_no }} 次）
+      </button>
+    </form>
+    {% endif %}
+    <a href="{{ url_for('student_homework') }}" class="btn btn-outline-primary">返回我的作业</a>
+  {% elif not session_row.homework_id %}
+    <a href="{{ url_for(retry_endpoints[session_row.practice_type]) }}" class="btn btn-primary">
+      <i class="bi bi-arrow-repeat me-2"></i>再次尝试此练习
+    </a>
+    <a href="{{ url_for('practice') }}" class="btn btn-outline-secondary">换个练习</a>
+  {% endif %}
+  <a href="{{ url_for('account') }}" class="btn btn-outline-secondary">返回账号页</a>
+</div>
 {% endblock %}
 
 {% block scripts %}

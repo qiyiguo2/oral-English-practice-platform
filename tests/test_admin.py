@@ -169,6 +169,17 @@ class TestGroupManagement(AdminTestCase):
         self.assertTrue(os.path.isdir(os.path.join(self.audio_root, "sentence", key)))
         self.assertEqual(self.admin.get("/admin/vowel/" + key).status_code, 200)
 
+    def test_create_group_accepts_the_json_the_admin_page_sends(self):
+        """admin.js 的 fetch 发的是 JSON，不是表单；空表单会让老师只看到「组名格式不对」。"""
+        res = self.admin.post("/admin/api/groups", json={
+            "group_key": "json-set", "label": "/ɑː/ 与 /ʌ/", "description": "来自页面"},
+            headers={"Origin": "http://localhost"})
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertEqual(res.get_json()["group_key"], "json-set")
+        self.assertEqual(
+            self.query("SELECT label FROM vowel_groups WHERE group_key='json-set'"),
+            [("/ɑː/ 与 /ʌ/",)])
+
     def test_duplicate_and_invalid_group_keys_are_refused(self):
         self.assertEqual(self.create_group("dup-set").status_code, 200)
         dup = self.create_group("dup-set")
@@ -265,25 +276,85 @@ class TestVowelAudio(AdminTestCase):
         names = [name for _, _, files in os.walk(trash) for name in files]
         self.assertIn("1.1-sheep.f.wav", names)
 
-    def test_sentence_needs_a_word_item_and_text(self):
+    def test_sentence_question_can_start_without_a_word_item(self):
+        """句子题可以独立新建：不必先在单词题库里传同一个题号。"""
         res = self.upload_vowel("2.1-live.f.mp3", item_no=2, option_no=1, word="live",
                                 kind="sentence", sentence="They live here.")
-        self.assertEqual(res.status_code, 400)
-        self.assertIn("单词音频", res.get_json()["error"])
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertTrue(res.get_json()["path"].endswith(
+            "sentence/sheep-ship/2.1-live.f.mp3"))
+        self.assertEqual(self.query("SELECT COUNT(*) FROM vowel_items WHERE item_no=2"), [(0,)])
+        self.assertEqual(
+            self.query("SELECT word, sentence, audio_f, audio_m FROM sentence_items"),
+            [("live", "They live here.",
+              "static/audio/sentence/sheep-ship/2.1-live.f.mp3", None)])
 
-        self.assertEqual(self.upload_vowel("2.1-live.f.wav", item_no=2, option_no=1,
-                                           word="live").status_code, 200)
+        # 补另一个性别时单词框可以留空，沿用这道句子题已有的词
+        res = self.upload_vowel("2.1-live.m.mp3", item_no=2, option_no=1, word="",
+                                kind="sentence", sentence="They live here.")
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertEqual(
+            self.query("SELECT word, audio_f, audio_m FROM sentence_items WHERE item_no=2"),
+            [("live", "static/audio/sentence/sheep-ship/2.1-live.f.mp3",
+              "static/audio/sentence/sheep-ship/2.1-live.m.mp3")])
+
+        # 只传了一个选项时还不能算一组句子题
+        from services import practice
+        with self.app.test_request_context():
+            counts = {row["group_key"]: row["sentence_pair_count"]
+                      for row in practice.list_vowel_groups()}
+        self.assertEqual(counts["sheep-ship"], 0)
+
+        # 第二个选项按同样方式新建；随后这道题应该能真的出出来
+        res = self.upload_vowel("2.2-leave.m.mp3", item_no=2, option_no=2, word="leave",
+                                kind="sentence", sentence="They leave here.")
+        self.assertEqual(res.status_code, 200, res.get_json())
+
+        with self.app.test_request_context():
+            counts = {row["group_key"]: row["sentence_pair_count"]
+                      for row in practice.list_vowel_groups()}
+            questions = practice.build_sentence_questions("sheep-ship", 2)
+        self.assertEqual(counts["sheep-ship"], 1)
+        self.assertEqual(len(questions), 2)
+        for question in questions:
+            self.assertEqual(len(question["options"]), 2)
+            self.assertTrue(all(option["sentence"] for option in question["options"]))
+
+        page = self.admin.get("/admin/vowel/sheep-ship").get_data(as_text=True)
+        self.assertIn("They live here.", page)
+        self.assertIn("They leave here.", page)
+
+        # 新题号必须填选项单词；已有单词题的题号可以留空沿用
+        res = self.upload_vowel("3.1-any.f.mp3", item_no=3, option_no=1, word="",
+                                kind="sentence", sentence="Any sentence.")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("请填写选项单词", res.get_json()["error"])
+
+        res = self.upload_vowel("1.1-sheep.f.mp3", item_no=1, option_no=1, word="",
+                                kind="sentence", sentence="A sheep is here.")
+        self.assertEqual(res.status_code, 200, res.get_json())
+        self.assertEqual(
+            self.query("SELECT word, sentence FROM sentence_items WHERE item_no=1"),
+            [("sheep", "A sheep is here.")])
+
+    def test_sentence_text_is_required_and_voice_delete_removes_empty_row(self):
         res = self.upload_vowel("2.1-live.f.mp3", item_no=2, option_no=1, word="live",
                                 kind="sentence", sentence="")
         self.assertEqual(res.status_code, 400)
         self.assertIn("整句文本", res.get_json()["error"])
 
-        res = self.upload_vowel("2.1-live.f.mp3", item_no=2, option_no=1, word="live",
+        res = self.upload_vowel("1.1-ship.f.mp3", item_no=1, option_no=1, word="ship",
+                                kind="sentence", sentence="A ship is here.")
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("不一致", res.get_json()["error"])
+
+        self.assertEqual(self.upload_vowel("2.1-live.f.mp3", item_no=2, option_no=1,
+                                           word="live", kind="sentence",
+                                           sentence="They live here.").status_code, 200)
+        res = self.upload_vowel("2.1-leave.m.mp3", item_no=2, option_no=1, word="leave",
                                 kind="sentence", sentence="They live here.")
-        self.assertEqual(res.status_code, 200, res.get_json())
-        rows = self.query("SELECT word, sentence, audio_f, audio_m FROM sentence_items")
-        self.assertEqual(rows, [("live", "They live here.",
-                                 "static/audio/sentence/sheep-ship/2.1-live.f.mp3", None)])
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("已有的句子题", res.get_json()["error"])
 
         # 删掉唯一一个性别后，整行消失（没有音频的句子出不了题）
         res = self.admin.post("/admin/api/vowel/audio/delete", json={
@@ -360,6 +431,68 @@ class TestWordBank(AdminTestCase):
         res = self.admin.post("/admin/api/words/%d/audio/delete" % self.word_id(),
                               json={"slot": "bogus"})
         self.assertEqual(res.status_code, 400)
+
+    def test_create_word_appears_immediately_with_audio_slots(self):
+        res = self.admin.post("/admin/words/new", data={
+            "word": "benefit", "phonetic": "/ˈbenɪfɪt/",
+            "meaning_cn": "益处；受益", "example": "It will benefit everyone.",
+        })
+        self.assertEqual(res.status_code, 302, res.get_data(as_text=True))
+        self.assertIn("q=benefit", res.headers["Location"])
+        self.assertIn("created=benefit", res.headers["Location"])
+        self.assertEqual(
+            self.query("SELECT word, phonetic, meaning_cn, example, audio_f, audio_m "
+                       "FROM words WHERE word = 'benefit'"),
+            [("benefit", "/ˈbenɪfɪt/", "益处；受益", "It will benefit everyone.", None, None)])
+
+        page = self.admin.get(res.headers["Location"]).get_data(as_text=True)
+        self.assertIn("已新增「benefit」", page)
+        self.assertIn("benefit", page)
+        self.assertIn("女 缺失", page)
+
+        # 大小写不同也算重复；空白释义和非法拼写都退回页面并说明原因
+        dup = self.admin.post("/admin/words/new", data={
+            "word": "Benefit", "meaning_cn": "好处"})
+        self.assertEqual(dup.status_code, 302)
+        page = self.admin.get(dup.headers["Location"]).get_data(as_text=True)
+        self.assertIn("已经有「benefit」", page)
+        self.assertEqual(self.query("SELECT COUNT(*) FROM words WHERE lower(word)='benefit'"),
+                         [(1,)])
+
+        blank = self.admin.post("/admin/words/new", data={"word": "usable", "meaning_cn": " "})
+        self.assertIn("中文释义不能为空",
+                      self.admin.get(blank.headers["Location"]).get_data(as_text=True))
+        bad = self.admin.post("/admin/words/new", data={"word": "123abc", "meaning_cn": "数字"})
+        self.assertIn("英文字母", self.admin.get(bad.headers["Location"]).get_data(as_text=True))
+        self.assertEqual(self.query("SELECT COUNT(*) FROM words WHERE word IN ('usable','123abc')"),
+                         [(0,)])
+
+    def test_word_pager_is_at_top_and_bottom_and_supports_jump(self):
+        rows = [("word%03d" % i, "释义 %d" % i) for i in range(1, 121)]
+        conn = sqlite3.connect(self.db_path)
+        try:
+            conn.executemany("INSERT INTO words(word, meaning_cn) VALUES(?, ?)", rows)
+            conn.commit()
+        finally:
+            conn.close()
+
+        page = self.admin.get("/admin/words?page=2&q=word").get_data(as_text=True)
+        self.assertEqual(page.count('aria-label="词库翻页（顶部）"'), 1)
+        self.assertEqual(page.count('aria-label="词库翻页（底部）"'), 1)
+        self.assertEqual(page.count('id="page-jump-top"'), 1)
+        self.assertEqual(page.count('id="page-jump-bottom"'), 1)
+        self.assertIn("第 2 / 3 页", page)
+        for position in ("顶部", "底部"):
+            nav = page.split('aria-label="词库翻页（%s）"' % position, 1)[1].split("</nav>", 1)[0]
+            self.assertIn('name="q" value="word"', nav)
+            self.assertIn('name="page"', nav)
+        self.assertIn("word051", page)      # 每页 50 条，第 2 页从 51 开始
+        self.assertNotIn("word001", page)
+
+        # 越界页码收口到最后一页，不会出现空白页
+        page = self.admin.get("/admin/words?q=word&page=999").get_data(as_text=True)
+        self.assertIn("第 3 / 3 页", page)
+        self.assertIn("word101", page)
 
     def test_global_search_returns_vowel_sentence_and_word_hits(self):
         self.assertEqual(self.upload_vowel("1.1-sheep.f.wav").status_code, 200)

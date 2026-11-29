@@ -20,8 +20,11 @@ def list_vowel_groups():
     """近似音组列表，带上单词题与句子题各有多少组对立对，前端好按题型提示。"""
     rows = get_db().execute(
         "SELECT g.id, g.group_key, g.label, g.description, g.pair_count, "
-        "(SELECT COUNT(DISTINCT s.item_no) FROM sentence_items s WHERE s.group_id = g.id) "
-        "AS sentence_pair_count "
+        "(SELECT COUNT(*) FROM ("
+        "  SELECT s.item_no FROM sentence_items s WHERE s.group_id = g.id "
+        "  AND (s.audio_f IS NOT NULL OR s.audio_m IS NOT NULL) "
+        "  GROUP BY s.item_no HAVING COUNT(*) >= 2"
+        ")) AS sentence_pair_count "
         "FROM vowel_groups g ORDER BY g.group_key"
     ).fetchall()
     return [dict(r) for r in rows]

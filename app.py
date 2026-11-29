@@ -960,28 +960,25 @@ def admin_vowel_group(group_key):
         (group["id"],),
     ).fetchall()
     pairs = {}
-    choices = []
     for row in items:
         pairs.setdefault(row["item_no"], {})[row["option_no"]] = row
-        choices.append({
-            "item_no": row["item_no"],
-            "option_no": row["option_no"],
-            "word": row["word"],
-            "label": "第 %d 组 · 选项 %d · %s" % (row["item_no"], row["option_no"], row["word"]),
-        })
     item_nos = sorted(pairs)
     sentences = db.execute(
         "SELECT * FROM sentence_items WHERE group_id = ? ORDER BY item_no, option_no",
         (group["id"],),
     ).fetchall()
+    max_sentence = db.execute(
+        "SELECT MAX(item_no) AS m FROM sentence_items WHERE group_id = ?",
+        (group["id"],),
+    ).fetchone()["m"]
     return render_template(
         "admin/vowel_group.html",
         group=group,
         pairs=pairs,
         item_nos=item_nos,
         sentence_rows=sentences,
-        item_choices=choices,
         next_item=(item_nos[-1] + 1) if item_nos else 1,
+        next_sentence=(max_sentence or 0) + 1,
         **admin_context(active=group["group_key"]),
     )
 
@@ -1012,8 +1009,24 @@ def admin_words():
     return render_template(
         "admin/words.html",
         q=q, words=words, page=page, pages=pages, total=total, size=size,
+        error=(request.args.get("error") or "").strip() or None,
+        created=(request.args.get("created") or "").strip() or None,
         **admin_context(active="words"),
     )
+
+
+@app.post("/admin/words/new")
+@admin_required
+def admin_create_word():
+    form = request.form
+    try:
+        created = audio_admin.create_word(
+            get_db(), form.get("word"), form.get("phonetic"),
+            form.get("meaning_cn"), form.get("example"))
+    except audio_admin.AdminAudioError as exc:
+        return redirect(url_for("admin_words", q=(form.get("q") or "").strip(),
+                                error=str(exc)))
+    return redirect(url_for("admin_words", q=created["word"], created=created["word"]))
 
 
 def _admin_audio_upload(file_field="audio"):
@@ -1026,7 +1039,8 @@ def _admin_audio_upload(file_field="audio"):
 @app.post("/admin/api/groups")
 @admin_required
 def admin_create_group():
-    form = request.form
+    # admin.js 的「新建近似音组」是按 JSON 发的；也要兼容 curl 那种普通表单。
+    form = admin_payload()
     try:
         created = audio_admin.create_group(
             get_db(), form.get("group_key"), form.get("label"), form.get("description"))
@@ -1532,8 +1546,21 @@ def result_page(session_id):
         params = {}
     if not isinstance(params, dict):
         params = {}     # 早期脏数据里 params 可能是字符串，避免结果页整页 500
+
+    # 作业尝试的结算页：还有次数、也没过截止日期时，直接给「再次尝试」按钮。
+    # 只对本人显示；老师来看学生的结果是回看，不该出现开始按钮。
+    homework_retry = None
+    if row["homework_id"] and row["user_id"] == user["id"]:
+        try:
+            hw = homework.get_for_student(db, row["homework_id"], user["id"])
+            homework_retry = homework.retry_info(db, hw, user["id"])
+            homework_retry.update(homework_id=hw["id"], title=hw["title"])
+        except (homework.HomeworkError, sqlite3.OperationalError):
+            homework_retry = None
+
     return render_template("result.html", session_row=dict(row),
-                           params=humanize_params(params), items=items)
+                           params=humanize_params(params), items=items,
+                           homework_retry=homework_retry)
 
 
 # ---------------------------------------------------------------- 接口

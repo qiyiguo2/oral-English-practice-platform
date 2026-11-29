@@ -235,12 +235,16 @@ def _normalize_settings(conn, practice_type, settings):
         if not group:
             raise HomeworkError("近似音组不存在，请重新选择")
         if mode == "sentence":
+            # 一个题号要有两个带音频的选项才成题；只传了一半的句子题不能拿来布置作业，
+            # 否则学生开始后才会在出题接口遇到「没有完整的对立对题目」。
             available = conn.execute(
                 "SELECT 1 FROM sentence_items WHERE group_id = ? "
-                "AND (audio_f IS NOT NULL OR audio_m IS NOT NULL) LIMIT 1",
+                "AND (audio_f IS NOT NULL OR audio_m IS NOT NULL) "
+                "GROUP BY item_no HAVING COUNT(*) >= 2 LIMIT 1",
                 (group["id"],)).fetchone()
             if not available:
-                raise HomeworkError("这组近似音还没有句子音频，请改选单词练习或换一组")
+                raise HomeworkError("这组近似音还没有完整的句子题（两个选项都要有音频），"
+                                    "请改选单词练习或换一组")
         else:
             available = conn.execute(
                 "SELECT 1 FROM vowel_items WHERE group_id = ? LIMIT 1",
@@ -426,6 +430,21 @@ def start_block_reason(hw, attempts, day=None):
     if maximum is not None and attempts >= maximum:
         return "已达到最多尝试次数（%d 次）" % maximum
     return None
+
+
+def retry_info(conn, hw, user_id, day=None):
+    """结果页用：这份作业现在还能不能再开一次，能开的话是第几次。
+
+    和「开始作业」按钮共用 `start_block_reason` 这一套判断，避免结果页放行了、
+    点下去又被 409 拦回来。次数只算已交卷的会话，未交卷的不占机会。
+    """
+    attempts = len(_attempt_rows(conn, hw["id"], user_id))
+    reason = start_block_reason(hw, attempts, day=day)
+    return {
+        "attempt_no": attempts + 1,
+        "can_start": reason is None,
+        "blocked_reason": reason,
+    }
 
 
 def pending_count(conn, user_id, day=None):

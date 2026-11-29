@@ -640,11 +640,12 @@ def load_sentence_texts():
 
 
 def scan_sentence_audio(conn):
-    """扫描 static/audio/sentence，把 4A 的句子音频登记进 sentence_items。
+    """扫描 static/audio/sentence，把句子音频登记进 sentence_items。
 
-    文件名沿用 3B 的规则（<对立对>.<选项>-<词>.<f|m>.mp3），所以每个 (对立对, 选项)
-    必须能在 vowel_items 里找到对应的单词——句子练的就是那对词。整句文本从
-    scripts/sentence_texts.json 取，取不到的不入库（结果页会显示空句，不如没有）。
+    文件名沿用 3B 的规则（<对立对>.<选项>-<词>.<f|m>.mp3），但句子题不要求先有
+    对应的单词题：管理页新建的句子题可能只有句子音频。整句文本优先取
+    scripts/sentence_texts.json；manifest 里没有时沿用库里已有的文本，这样老师
+    在管理页上传的题目不会被一次 init_db 扫掉。两边都没有文本的不入库。
     """
     if not os.path.isdir(SENTENCE_AUDIO_DIR):
         return 0, 0
@@ -666,6 +667,14 @@ def scan_sentence_audio(conn):
             continue
         gid = group_id["id"]
         group_texts = texts.get(group_key, {})
+        # 管理页新建的句子题只存在于库里；按磁盘重建前先留一份，manifest
+        # 没有整句文本时用它补上，否则老师刚传的题会被扫掉。
+        saved = {
+            (row["item_no"], row["option_no"]): row
+            for row in conn.execute(
+                "SELECT item_no, option_no, word, sentence FROM sentence_items "
+                "WHERE group_id = ?", (gid,))
+        }
         # 整组先清空再按磁盘上的文件重建：删掉的音频不会在库里留下僵尸行
         conn.execute("DELETE FROM sentence_items WHERE group_id=?", (gid,))
 
@@ -682,27 +691,42 @@ def scan_sentence_audio(conn):
             row[voice] = f"static/audio/sentence/{group_key}/{fname}"
 
         for (item_no, option_no), row in sorted(items.items()):
+            prior = saved.get((item_no, option_no))
             sentence = group_texts.get(f"{item_no}.{option_no}")
+            if not sentence and prior:
+                sentence = prior["sentence"]
             word_row = conn.execute(
                 "SELECT word FROM vowel_items WHERE group_id=? AND item_no=? AND option_no=?",
                 (gid, item_no, option_no)).fetchone()
-            if not sentence or not word_row:
-                print(f"  {group_key} 第{item_no}组选项{option_no} 缺少"
-                      f"{'整句文本' if not sentence else '对应的单词题'}，跳过")
+            if not sentence:
+                print(f"  {group_key} 第{item_no}组选项{option_no} 缺少整句文本，跳过")
                 missing_text += 1
                 continue
-            if word_row["word"].lower() != row["word"].lower():
-                print(f"  {group_key} 第{item_no}组选项{option_no} 文件名里的词 {row['word']} "
-                      f"和单词题库 {word_row['word']} 不一致，跳过")
-                orphan += 1
-                continue
+            if word_row:
+                canonical_word = word_row["word"]
+                if canonical_word.lower() != row["word"].lower():
+                    print(f"  {group_key} 第{item_no}组选项{option_no} 文件名里的词 {row['word']} "
+                          f"和单词题库 {canonical_word} 不一致，跳过")
+                    orphan += 1
+                    continue
+            elif prior:
+                # 独立的句子题没有单词题可对照，以库里管理页填的词为准；
+                # 文件名被人手工改过、对不上时不硬猜，要求重新上传。
+                canonical_word = prior["word"]
+                if canonical_word.lower() != row["word"].lower():
+                    print(f"  {group_key} 第{item_no}组选项{option_no} 文件名里的词 "
+                          f"{row['word']} 和库里句子题的词 {canonical_word} 不一致，跳过")
+                    orphan += 1
+                    continue
+            else:
+                canonical_word = row["word"]
             conn.execute(
                 "INSERT INTO sentence_items(group_id, item_no, option_no, word, sentence, "
                 "audio_f, audio_m) VALUES(?,?,?,?,?,?,?) "
                 "ON CONFLICT(group_id, item_no, option_no) DO UPDATE SET "
                 "word=excluded.word, sentence=excluded.sentence, "
                 "audio_f=excluded.audio_f, audio_m=excluded.audio_m",
-                (gid, item_no, option_no, word_row["word"], sentence, row["f"], row["m"]),
+                (gid, item_no, option_no, canonical_word, sentence, row["f"], row["m"]),
             )
             registered += 1
 

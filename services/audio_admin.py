@@ -223,8 +223,11 @@ def list_groups(conn):
     return conn.execute(
         "SELECT g.*, "
         " (SELECT COUNT(DISTINCT v.item_no) FROM vowel_items v WHERE v.group_id = g.id) AS pairs, "
-        " (SELECT COUNT(DISTINCT s.item_no) FROM sentence_items s WHERE s.group_id = g.id) "
-        "   AS sentence_pairs "
+        " (SELECT COUNT(*) FROM ("
+        "   SELECT s.item_no FROM sentence_items s WHERE s.group_id = g.id "
+        "   AND (s.audio_f IS NOT NULL OR s.audio_m IS NOT NULL) "
+        "   GROUP BY s.item_no HAVING COUNT(*) >= 2"
+        " )) AS sentence_pairs "
         "FROM vowel_groups g ORDER BY g.group_key"
     ).fetchall()
 
@@ -235,6 +238,43 @@ def word_stats(conn):
         "SELECT COUNT(*) AS c FROM words WHERE audio_path IS NULL AND audio_f IS NULL AND audio_m IS NULL"
     ).fetchone()["c"]
     return {"total": total, "no_audio": no_audio}
+
+
+def create_word(conn, word, phonetic="", meaning_cn="", example=""):
+    """老师新增一个词库单词；音频留到列表里再上传。
+
+    和 init_db 的 5033 个词共用一张表，所以这里也要守同样的底线：拼写、
+    中文释义不能空，长度别超过词的练习页能显示的范围。
+    """
+    word = (word or "").strip()
+    if not WORD_TEXT_RE.match(word):
+        raise AdminAudioError(
+            "单词只能由英文字母、空格、连字符或撇号组成，最多 64 个字符")
+    phonetic = (phonetic or "").strip()
+    meaning = (meaning_cn or "").strip()
+    example = (example or "").strip()
+    if not meaning:
+        raise AdminAudioError("中文释义不能为空；听读写和看读译都靠它判对错")
+    if len(phonetic) > 100:
+        raise AdminAudioError("音标最多 100 个字符")
+    if len(meaning) > 500:
+        raise AdminAudioError("释义最多 500 个字符")
+    if len(example) > 500:
+        raise AdminAudioError("例句最多 500 个字符")
+    existing = conn.execute(
+        "SELECT word FROM words WHERE lower(word) = lower(?)", (word,)).fetchone()
+    if existing:
+        raise AdminAudioError("词库里已经有「%s」了，直接搜索它就能改释义或传音频"
+                              % existing["word"])
+    try:
+        cur = conn.execute(
+            "INSERT INTO words(word, phonetic, meaning_cn, example) VALUES(?,?,?,?)",
+            (word, phonetic or None, meaning, example or None),
+        )
+        conn.commit()
+    except sqlite3.IntegrityError:
+        raise AdminAudioError("词库里已经有「%s」了" % word)
+    return {"word_id": cur.lastrowid, "word": word}
 
 
 def create_group(conn, group_key, label, description=""):
@@ -312,18 +352,42 @@ def add_item_audio(conn, group_key, item_no, option_no, word, file_storage,
     ext = parsed["ext"]
 
     if kind == "sentence":
-        row = conn.execute(
-            "SELECT * FROM vowel_items WHERE group_id = ? AND item_no = ? AND option_no = ?",
-            (group["id"], item_no, option_no)).fetchone()
-        if not row:
-            raise AdminAudioError("这一题还没有单词音频：请先上传 %d.%d 的单词音频，再加句子音频"
-                                  % (item_no, option_no))
-        canonical_word = row["word"]
         sentence = (sentence or "").strip()
         if not sentence:
             raise AdminAudioError("句子音频要同时填写整句文本，结果页回看时显示的就是它")
         if len(sentence) > 500:
             raise AdminAudioError("整句文本最多 500 个字符")
+        row = conn.execute(
+            "SELECT * FROM vowel_items WHERE group_id = ? AND item_no = ? AND option_no = ?",
+            (group["id"], item_no, option_no)).fetchone()
+        form_word = (word or "").strip()
+        existing_sentence = conn.execute(
+            "SELECT word FROM sentence_items WHERE group_id = ? AND item_no = ? AND option_no = ?",
+            (group["id"], item_no, option_no)).fetchone()
+        if row:
+            canonical_word = row["word"]
+            if form_word and form_word.lower() != canonical_word.lower():
+                raise AdminAudioError(
+                    "第 %d 组选项 %d 在单词题库里是「%s」，和表单里的「%s」不一致。"
+                    "要沿用单词题就留空单词框；如果是全新的句子题，请换一个题号。"
+                    % (item_no, option_no, canonical_word, form_word))
+        elif existing_sentence:
+            # 已经在管理页建好的独立句子题：补另一个性别时单词框可以留空，
+            # 沿用第一次填的词；但不能悄悄把选项单词换掉。
+            canonical_word = existing_sentence["word"]
+            if form_word and form_word.lower() != canonical_word.lower():
+                raise AdminAudioError(
+                    "第 %d 组选项 %d 已有的句子题是「%s」，和表单里的「%s」不一致。"
+                    "补传另一个性别时单词框可以留空。"
+                    % (item_no, option_no, canonical_word, form_word))
+        else:
+            # 句子题可以独立于单词题存在：老师新建一个题号，填选项单词、整句和音频，
+            # 不必先有对应的 3B 单词音频。
+            canonical_word = form_word
+            if not WORD_TEXT_RE.match(canonical_word):
+                raise AdminAudioError(
+                    "这是新的句子题：请填写选项单词（英文字母、空格、连字符或撇号，"
+                    "最多 64 个字符），例如 live")
         target_dir = os.path.join(sentence_dir(), group_key)
     elif kind == "word":
         canonical_word = (word or "").strip()

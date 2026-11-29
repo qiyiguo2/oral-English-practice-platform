@@ -340,6 +340,12 @@ class TestLocalMode(ModeTestBase):
         self.assertNotIn(marker, body)
         self.assertIn("local-result.js", body)
         self.assertIn("只存在这台设备", body)
+        # 本地结算页也要能重开同一种练习：三种地址由模板给，JS 按会话类型挑
+        self.assertIn('data-retry-vowel=', body)
+        self.assertIn('data-retry-read-translate=', body)
+        self.assertIn('data-retry-listen-spell=', body)
+        self.assertIn('id="retry-practice"', body)
+        self.assertIn("再次尝试此练习", body)
 
     def test_settings_post_changes_no_user_row(self):
         uid = self.sign_in()

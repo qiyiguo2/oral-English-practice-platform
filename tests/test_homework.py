@@ -255,6 +255,29 @@ class HomeworkTestCase(unittest.TestCase):
         self.assertEqual(res.status_code, 400)
         self.assertIn("还没有单词音频", res.get_data(as_text=True))
 
+    def test_sentence_homework_needs_two_options_with_audio(self):
+        gid = self.query("SELECT id FROM vowel_groups WHERE group_key='sheep-ship'")[0]["id"]
+        self.execute(
+            "INSERT INTO sentence_items(group_id, item_no, option_no, word, sentence, "
+            "audio_f, audio_m) VALUES(?, 1, 1, 'sheep', 'A sheep is here.', "
+            "'static/audio/sentence/sheep-ship/1.1-sheep.f.mp3', NULL)", gid)
+        data = {
+            "title": "句子作业", "practice_type": "vowel", "start_date": day(0),
+            "end_date": day(5), "min_attempts": "1", "max_attempts": "1",
+            "count": "4", "group_key": "sheep-ship", "mode": "sentence",
+            "time_limit": "1", "class_ids": [str(self.class1)],
+        }
+        res = self.admin.post("/admin/homework/new", data=data)
+        self.assertEqual(res.status_code, 400)
+        self.assertIn("完整的句子题", res.get_data(as_text=True))
+
+        self.execute(
+            "INSERT INTO sentence_items(group_id, item_no, option_no, word, sentence, "
+            "audio_f, audio_m) VALUES(?, 1, 2, 'ship', 'A ship is here.', NULL, "
+            "'static/audio/sentence/sheep-ship/1.2-ship.m.mp3')", gid)
+        res = self.admin.post("/admin/homework/new", data=data)
+        self.assertEqual(res.status_code, 302, res.get_data(as_text=True))
+
     def test_unlimited_attempts_are_stored_as_null(self):
         hw = self.create(max_attempts=None)
         self.assertIsNone(hw["max_attempts"])
@@ -550,9 +573,47 @@ class HomeworkTestCase(unittest.TestCase):
         session_id = self.query("SELECT id FROM practice_sessions")[0]["id"]
 
         self.assertEqual(self._client(3).get("/result/%d" % session_id).status_code, 200)
-        self.assertEqual(self.admin.get("/result/%d" % session_id).status_code, 200)
+        teacher_view = self.admin.get("/result/%d" % session_id).get_data(as_text=True)
         self.assertEqual(self.teacher2.get("/result/%d" % session_id).status_code, 404)
         self.assertEqual(self._client(4).get("/result/%d" % session_id).status_code, 404)
+        # 老师回看学生结果时没有「再次尝试作业」：开始按钮只属于学生本人
+        self.assertNotIn("再次尝试此作业", teacher_view)
+        self.assertIn("返回账号页", teacher_view)
+
+    def test_result_page_offers_homework_retry_until_the_limit(self):
+        hw = self.create(min_attempts="1", max_attempts="2")
+        self.add_finished(3, hw["id"], 4)
+        session_id = self.query("SELECT id FROM practice_sessions")[0]["id"]
+        student = self._client(3)
+
+        html = student.get("/result/%d" % session_id).get_data(as_text=True)
+        self.assertIn("再次尝试此作业（第 2 次）", html)
+        self.assertIn('action="/homework/%d/start"' % hw["id"], html)
+        self.assertIn("返回我的作业", html)
+
+        # 按钮提交的就是学生列表页同一个开始接口
+        res = student.post("/homework/%d/start" % hw["id"])
+        self.assertEqual(res.status_code, 302, res.get_data(as_text=True))
+        self.assertIn("/practice/vowel?session_id=", res.headers["Location"])
+
+        # 达到最多尝试次数后，结算页不再给入口，只保留返回作业列表
+        self.add_finished(3, hw["id"], 3)
+        latest = self.query("SELECT id FROM practice_sessions "
+                            "WHERE finished = 1 ORDER BY id DESC")[0]["id"]
+        html = student.get("/result/%d" % latest).get_data(as_text=True)
+        self.assertNotIn("再次尝试此作业", html)
+        self.assertIn("返回我的作业", html)
+
+    def test_result_page_offers_retry_for_normal_practice(self):
+        self.execute(
+            "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
+            "wrong_count, finished) VALUES(3, 'listen-spell', 2, 1, 1, 1)")
+        session_id = self.query("SELECT id FROM practice_sessions")[0]["id"]
+        html = self._client(3).get("/result/%d" % session_id).get_data(as_text=True)
+        self.assertIn("再次尝试此练习", html)
+        self.assertIn('href="/practice/listen-spell"', html)
+        self.assertIn("换个练习", html)
+        self.assertNotIn("再次尝试此作业", html)
 
     def test_missing_tables_do_not_crash_admin_or_student_pages(self):
         self.execute("DROP TABLE homework_classes")
