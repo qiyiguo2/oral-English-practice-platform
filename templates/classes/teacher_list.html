@@ -1,0 +1,131 @@
+{% extends "admin/layout.html" %}
+{% block title %}班级管理 · 英语词汇发音练习平台{% endblock %}
+
+{% block admin_content %}
+<div class="d-flex flex-wrap align-items-center gap-2 mb-3">
+  <h1 class="h4 mb-0"><i class="bi bi-people me-2"></i>班级管理</h1>
+  <div class="ms-auto">
+    <button class="btn btn-success" type="button" data-bs-toggle="collapse"
+            data-bs-target="#new-class" aria-expanded="false" aria-controls="new-class">
+      <i class="bi bi-plus-lg me-1"></i>新建班级
+    </button>
+  </div>
+</div>
+
+{% if schema_missing %}
+<div class="alert alert-danger">
+  <strong>数据库还没升级。</strong>
+  当前库里没有 <code>classes</code> / <code>class_members</code> 表，请先在服务器上运行
+  <code>python scripts/init_db.py</code>（只补建缺失的表，不会清空已有数据），然后再刷新本页。
+</div>
+{% endif %}
+
+{% if error %}
+<div class="alert alert-danger">{{ error }}</div>
+{% endif %}
+
+<div class="collapse mb-4 {% if error %}show{% endif %}" id="new-class">
+  <div class="card">
+    <div class="card-body">
+      <h2 class="h6 mb-3">新建班级</h2>
+      <form method="post" action="{{ url_for('admin_classes') }}">
+        <div class="row g-3">
+          <div class="col-lg-6">
+            <label class="form-label" for="class-name">班级名称</label>
+            <input class="form-control" id="class-name" name="name" required maxlength="120"
+                   value="{{ form.name }}"
+                   placeholder="例如 2026秋美国英语语音与听说词汇2班">
+          </div>
+          <div class="col-lg-2 col-md-4">
+            <label class="form-label" for="class-max">最大人数</label>
+            <input class="form-control" id="class-max" name="max_students" type="number"
+                   min="1" max="200" step="1" required value="{{ form.max_students }}">
+          </div>
+          <div class="col-lg-2 col-md-4">
+            <label class="form-label" for="class-start">开始日期</label>
+            <input class="form-control" id="class-start" name="start_date" type="date"
+                   required value="{{ form.start_date }}">
+          </div>
+          <div class="col-lg-2 col-md-4">
+            <label class="form-label" for="class-end">结束日期</label>
+            <input class="form-control" id="class-end" name="end_date" type="date"
+                   required value="{{ form.end_date }}">
+          </div>
+        </div>
+        <div class="form-text mt-2">
+          创建后会自动生成一个邀请码，可用次数等于这里的最大人数。学生注册时填这个码，
+          登录后到「加入班级」补全姓名、学号、座位号和院系。
+        </div>
+        <button class="btn btn-success mt-3" type="submit">创建班级</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+{% if not class_rows %}
+<div class="alert alert-light border">
+  还没有班级。点右上角「新建班级」建第一个班；建好后把邀请码发给学生。
+</div>
+{% else %}
+<div class="row g-3">
+  {% for c in class_rows %}
+  <div class="col-xl-6">
+    <div class="card h-100">
+      <div class="card-body">
+        <div class="d-flex flex-wrap align-items-start gap-2">
+          <h2 class="h5 mb-0 me-auto">{{ c.name }}</h2>
+          {% if c.code_revoked_at %}
+          <span class="badge text-bg-secondary">邀请码已吊销</span>
+          {% elif today < c.start_date %}
+          <span class="badge text-bg-warning">未开始</span>
+          {% elif today > c.end_date %}
+          <span class="badge text-bg-secondary">已结束</span>
+          {% else %}
+          <span class="badge text-bg-success">进行中</span>
+          {% endif %}
+        </div>
+        <div class="text-muted small mt-1">
+          <i class="bi bi-calendar3 me-1"></i>{{ c.start_date }} ~ {{ c.end_date }}
+        </div>
+
+        <div class="d-flex flex-wrap align-items-center gap-2 mt-3">
+          <span class="badge text-bg-light border">
+            <i class="bi bi-person-lines-fill me-1"></i>学生 {{ c.member_count }} / {{ c.max_students }}
+          </span>
+          <span class="badge text-bg-light border">
+            邀请码 <code class="text-dark">{{ c.invite_code }}</code>
+            {% if not c.code_revoked_at %}
+            <button class="btn btn-sm btn-link p-0 ms-1 js-copy" type="button"
+                    data-copy="{{ c.invite_code }}" title="复制邀请码">
+              <i class="bi bi-clipboard"></i>
+            </button>
+            {% endif %}
+          </span>
+          <span class="badge text-bg-light border">
+            已用 {{ c.code_use_count or 0 }} / {{ c.code_max_uses if c.code_max_uses is not none else '不限' }}
+          </span>
+        </div>
+
+        <div class="d-flex gap-2 mt-3">
+          <a class="btn btn-primary btn-sm" href="{{ url_for('admin_class_detail', class_id=c.id) }}">
+            查看班级
+          </a>
+          <form method="post" action="{{ url_for('admin_delete_class', class_id=c.id) }}"
+                onsubmit="return confirm('确定删除这个班级吗？\n班级名单会删除，邀请码会立刻失效；学生账号和练习记录不受影响。');">
+            <button class="btn btn-outline-danger btn-sm" type="submit">
+              <i class="bi bi-trash me-1"></i>删除班级
+            </button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </div>
+  {% endfor %}
+</div>
+{% endif %}
+{% endblock %}
+
+{% block scripts %}
+{{ super() }}
+<script src="{{ url_for('scripts_js', filename='classes.js') }}"></script>
+{% endblock %}

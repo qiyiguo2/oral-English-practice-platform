@@ -105,6 +105,7 @@ ep scripts/init_db.py
 
 `init_db.py` 会创建数据库（默认 `data/app.db`，SQLite）并扫描 `static/audio/` 下的音频文件登记到数据库。
 重复执行是安全的：表用 `CREATE TABLE IF NOT EXISTS` 建，老库缺的列会用 `ALTER TABLE` 补上。
+班级管理用的 `classes` / `class_members` 两张表也在这里建出来（升级时同样跑这一句）。
 
 ### 2.5 配置 gunicorn
 
@@ -415,7 +416,25 @@ ep scripts/manage_admin.py revoke teacher     # 不允许撤掉最后一个管�
 管理页是按 PC 端设计的（宽表格、文件选择、试听），手机能打开但不建议操作；页面顶部有提示。
 这两块目录（`static/audio/`、`data/audio-trash/`）不在 `backup.sh` 的范围内，见 5.2 的补充备份。
 
-### 5.6 清理测试数据
+### 5.6 班级管理
+
+第一次使用前跑一次 `ep scripts/init_db.py`，它会补建 `classes` / `class_members` 两张表
+（幂等，不动已有数据）。然后在管理页 `/admin/classes` 建班，或者直接访问这个地址。
+
+- 建班填名称、最大人数（默认 28）、课程起止日期；同一个事务里生成一个可用次数等于
+  班级人数的邀请码。码显示在班级列表与班级页上，旁边有复制按钮。
+- 学生拿这个码注册（`REGISTER_MODE=invite`），登录后首页/导航出现「加入班级」，
+  填全名、学号、座位号、院系后进班；之后入口变成「我的班级」。
+- 班级页按座位号列出学生、练习次数、平均正确率、作业总分、录音数，点学生看最近
+  30 场练习。平均正确率 = 总正确数 / 总题数；作业总分要等作业功能（issue #16）
+  给 `practice_sessions` 加上 `homework_id` 后才会出数，现在显示 0。
+- 删班只删班级与成员关系，并把班级邀请码软吊销；学生账号、练习记录、录音都保留。
+  删掉的班不能恢复，成员要重新加入（重新建班会发新码）。
+
+班级数据就在 `data/app.db` 里，`backup.sh` 已经覆盖。学生录音仍按原规则在
+`data/recordings/`，同样在备份范围内。
+
+### 5.7 清理测试数据
 
 仓库里**暂时没有**批量清理测试号和删除单个账号的脚本（这里以前引用的
 `scripts/cleanup_testdata.py`、`scripts/del_user.sh` 并不在仓库里）。
