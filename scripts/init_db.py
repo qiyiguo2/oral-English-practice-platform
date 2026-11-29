@@ -25,7 +25,7 @@ if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
 
 from db import connect as connect_db, resolve_db_path, resolve_recording_dir  # noqa: E402
-from services import registration  # noqa: E402  只为拿那两张邀请码表的 DDL，见下面 SCHEMA
+from services import classes, registration  # noqa: E402  班级/邀请码表的 DDL 只留一份，见下面 SCHEMA
 
 # 库路径和 pragma 都从 db.py 拿，不要再在这里写死第二份 ——
 # 以前两边各写一份 BASE_DIR/data/app.db，结果 config.DATABASE_PATH 形同虚设，
@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS users (
     username      TEXT    UNIQUE NOT NULL,
     password_hash TEXT    NOT NULL,
     nickname      TEXT,
+    is_admin      INTEGER NOT NULL DEFAULT 0,    -- 1 = 老师/管理员（/admin 下的页面与接口都认这一列）
     default_count INTEGER NOT NULL DEFAULT 20,   -- 默认练习题量
     time_limit    REAL    NOT NULL DEFAULT 1,    -- 近似音每题限时秒数
     voice         TEXT    NOT NULL DEFAULT 'f',  -- f=女声 m=男声（历史列，近似音已改为每题随机）
@@ -147,8 +148,12 @@ CREATE TABLE IF NOT EXISTS practice_records (
 # 邀请码那两张表的定义放在 services/registration.py —— 闸门逻辑和表结构必须在
 # 同一个文件里演进，写两份迟早会走偏。这里拼进来，init_db 一次建全。
 SCHEMA += "\n".join(registration.TABLE_DDL)
+# 班级与成员表（issue #17）。classes 引用 invite_codes，放在邀请码表之后建。
+SCHEMA += "\n".join(classes.TABLE_DDL)
 
 DROP = """
+DROP TABLE IF EXISTS class_members;
+DROP TABLE IF EXISTS classes;
 DROP TABLE IF EXISTS invite_uses;
 DROP TABLE IF EXISTS invite_codes;
 DROP TABLE IF EXISTS practice_answers;
@@ -903,6 +908,19 @@ def migrate_users_rhythm_columns(conn):
             print("已为 users 表补上 %s 列" % name)
 
 
+def migrate_users_admin_column(conn):
+    """给老库的 users 表补上 is_admin（管理员/老师标记）。
+
+    和上面四个练习参数列一样，CREATE TABLE IF NOT EXISTS 不会给已经存在的表补列。
+    默认 0：老库里的学生、老师升级后都还是普通账号，要执行 scripts/manage_admin.py
+    grant <用户名> 才会拿到 /admin 的入口。
+    """
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+    if "is_admin" not in columns:
+        conn.execute("ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0")
+        print("已为 users 表补上 is_admin 列")
+
+
 def migrate_sessions_questions_column(conn):
     """给老库的 practice_sessions 补上 questions_json（后端判分用的出题快照）。
 
@@ -979,6 +997,8 @@ def init_db(reset=False):
     migrate_words_voice_columns(conn)
     # users 表那四个「练习默认参数」列同理：老库只有 CREATE TABLE IF NOT EXISTS 挡着，不会补
     migrate_users_rhythm_columns(conn)
+    # 管理员标记：老库补列后才能用 scripts/manage_admin.py grant 开 /admin
+    migrate_users_admin_column(conn)
     # 后端判分要的出题快照列，同样只能靠 ALTER 给老库补上
     migrate_sessions_questions_column(conn)
 

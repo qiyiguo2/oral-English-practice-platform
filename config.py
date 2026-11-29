@@ -29,6 +29,12 @@ RECORDING_DIR = os.environ.get("RECORDING_DIR", "data/recordings")
 # 数据库里的（static/audio/vowel/...），实际由 Flask 的 static 路由和 nginx 直出，
 # 改这个变量什么都改变不了，留着只会误导，删了。
 
+# 管理员在网页上删除音频时不真删，先挪到这个目录，留一条反悔的路。
+# 相对路径按项目根算（和 DATABASE_PATH / RECORDING_DIR 一样），也可以写绝对路径。
+# 它不属于「用户数据」，但仍然不该进版本库；备份时如果想连音频一起留底，
+# 记得把这里一起打包（见 docs/deployment.md 第 5 节）。
+AUDIO_TRASH_DIR = os.environ.get("AUDIO_TRASH_DIR", "data/audio-trash")
+
 # ------------------------------------------------------------------ 密码哈希
 # 一次哈希就是登录请求的全部 CPU 成本，所以这两个参数直接决定这台机能扛住
 # 多少人「同一秒钟点登录」。2026-11-17 在部署机（1 核 / 764MB / Werkzeug 3.1.9）上

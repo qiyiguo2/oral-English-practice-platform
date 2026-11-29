@@ -1,0 +1,176 @@
+{% extends "admin/layout.html" %}
+
+{% macro audio_cell(path, payload) %}
+<td class="align-middle">
+  {% if path %}
+  <button class="btn btn-sm btn-outline-primary js-play" type="button"
+          title="试听" data-src="{{ audio_url(path) }}"><i class="bi bi-play-fill"></i></button>
+  <span class="small text-muted">{{ path.split('/')[-1] }}</span>
+  <button class="btn btn-sm btn-outline-danger js-admin-delete" type="button"
+          data-url="{{ url_for('admin_delete_vowel_audio') }}"
+          data-payload='{{ payload|tojson }}'
+          data-confirm="确认删除这条音频？文件会移到回收站，数据库记录同步清空。">删除</button>
+  {% else %}
+  <span class="badge text-bg-light">缺失</span>
+  {% endif %}
+</td>
+{% endmacro %}
+
+{% block admin_content %}
+<div class="d-flex flex-wrap align-items-start justify-content-between gap-2 mb-3">
+  <div>
+    <h2 class="h5 mb-1">{{ group.label }} <span class="text-muted small">{{ group.group_key }}</span></h2>
+    <div class="text-muted small">{{ group.description or '（没有描述）' }}</div>
+  </div>
+  <button class="btn btn-outline-danger btn-sm js-admin-delete" type="button"
+          data-url="{{ url_for('admin_delete_group', group_key=group.group_key) }}"
+          data-payload="{}" data-redirect="{{ url_for('admin_home') }}"
+          data-confirm="确认删除整组「{{ group.group_key }}」？该组单词题、句子题和数据库记录都会消失；音频文件移到回收站。">
+    <i class="bi bi-trash me-1"></i>删除整组
+  </button>
+</div>
+
+<div class="alert alert-info small">
+  <strong>命名规范：</strong>单词音频 <code>题号.选项-单词.性别.wav/mp3</code>，例如
+  <code>1.1-live.f.wav</code>、<code>1.1-live.m.wav</code>；句子音频名字相同
+  （<code>1.1-live.f.mp3</code>），但要同时填写整句文本。一次只传一个性别，
+  男女声都齐了页面才会显示完整；出题时两个选项都要有音频才能组成一道题。
+</div>
+
+<h3 class="h6 mt-4">单词音频</h3>
+{% if item_nos %}
+<div class="table-responsive">
+  <table class="table table-sm table-hover align-middle">
+    <thead>
+      <tr><th style="width:80px">题号</th><th style="width:70px">选项</th><th style="width:160px">单词</th>
+          <th>女声</th><th>男声</th></tr>
+    </thead>
+    <tbody>
+      {% for item_no in item_nos %}
+        {% for option_no in [1, 2] %}
+        {% set row = pairs[item_no].get(option_no) %}
+        <tr>
+          <td>{{ item_no }}</td>
+          <td>{{ option_no }}</td>
+          <td class="fw-semibold">{{ row.word if row else '—' }}</td>
+          {% if row %}
+            {% set payload_f = {"kind": "word", "group_key": group.group_key, "item_no": item_no, "option_no": option_no, "voice": "f"} %}
+            {% set payload_m = {"kind": "word", "group_key": group.group_key, "item_no": item_no, "option_no": option_no, "voice": "m"} %}
+            {{ audio_cell(row.audio_f, payload_f) }}
+            {{ audio_cell(row.audio_m, payload_m) }}
+          {% else %}
+            <td colspan="2"><span class="text-muted small">这一选项还没有单词音频</span></td>
+          {% endif %}
+        </tr>
+        {% endfor %}
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="alert alert-light border">这一组还没有任何单词音频。用下面的表单上传第一对。</div>
+{% endif %}
+
+<form class="js-admin-upload border rounded bg-light p-3 mb-4"
+      action="{{ url_for('admin_upload_vowel_audio') }}" enctype="multipart/form-data">
+  <input type="hidden" name="kind" value="word">
+  <input type="hidden" name="group_key" value="{{ group.group_key }}">
+  <div class="row g-2 align-items-end">
+    <div class="col-md-2">
+      <label class="form-label">题号</label>
+      <input class="form-control" type="number" name="item_no" min="1" max="999"
+             value="{{ next_item }}" required>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label">选项</label>
+      <select class="form-select" name="option_no">
+        <option value="1">1</option><option value="2">2</option>
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">单词</label>
+      <input class="form-control" name="word" required maxlength="64" placeholder="例如 live">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">音频文件</label>
+      <input class="form-control" type="file" name="audio" required
+             accept=".wav,.mp3,audio/wav,audio/mpeg">
+    </div>
+    <div class="col-md-2">
+      <button class="btn btn-primary w-100" type="submit">上传单词音频</button>
+    </div>
+  </div>
+  <div class="form-text mt-1">
+    上传后会按「题号.选项-单词.性别.扩展名」改名保存；文件名里写错单词会被拦下并提示。
+    重复上传同一性别会替换旧文件（旧文件进回收站）。
+  </div>
+</form>
+
+<h3 class="h6 mt-4">句子音频</h3>
+{% if sentence_rows %}
+<div class="table-responsive">
+  <table class="table table-sm table-hover align-middle">
+    <thead>
+      <tr><th style="width:80px">题号</th><th style="width:70px">选项</th><th>整句</th>
+          <th style="width:22%">女声</th><th style="width:22%">男声</th></tr>
+    </thead>
+    <tbody>
+      {% for row in sentence_rows %}
+      <tr>
+        <td>{{ row.item_no }}</td>
+        <td>{{ row.option_no }}</td>
+        <td class="small">{{ row.sentence }}</td>
+        {% set payload_f = {"kind": "sentence", "group_key": group.group_key, "item_no": row.item_no, "option_no": row.option_no, "voice": "f"} %}
+        {% set payload_m = {"kind": "sentence", "group_key": group.group_key, "item_no": row.item_no, "option_no": row.option_no, "voice": "m"} %}
+        {{ audio_cell(row.audio_f, payload_f) }}
+        {{ audio_cell(row.audio_m, payload_m) }}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}
+<div class="alert alert-light border">这一组还没有句子音频。</div>
+{% endif %}
+
+<form class="js-admin-upload border rounded bg-light p-3"
+      action="{{ url_for('admin_upload_vowel_audio') }}" enctype="multipart/form-data">
+  <input type="hidden" name="kind" value="sentence">
+  <input type="hidden" name="group_key" value="{{ group.group_key }}">
+  {% if item_choices %}
+  <div class="row g-2 align-items-end">
+    <div class="col-md-2">
+      <label class="form-label">题号</label>
+      <select class="form-select" name="item_no">
+        {% for n in item_nos %}<option value="{{ n }}">{{ n }}</option>{% endfor %}
+      </select>
+    </div>
+    <div class="col-md-2">
+      <label class="form-label">选项</label>
+      <select class="form-select" name="option_no">
+        <option value="1">1</option><option value="2">2</option>
+      </select>
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">整句文本</label>
+      <input class="form-control" name="sentence" required maxlength="500"
+             placeholder="例如 She will leave tomorrow.">
+    </div>
+    <div class="col-md-3">
+      <label class="form-label">句子音频</label>
+      <input class="form-control" type="file" name="audio" required
+             accept=".wav,.mp3,audio/wav,audio/mpeg">
+    </div>
+    <div class="col-md-2">
+      <button class="btn btn-primary w-100" type="submit">上传句子音频</button>
+    </div>
+  </div>
+  <div class="form-text mt-1">
+    句子必须挂在已有的单词题上（先上传该题两个选项的单词音频），文件名里的
+    题号、选项和单词也要和这一题一致。
+  </div>
+  {% else %}
+  <div class="text-muted">先上传单词音频，句子音频才有可挂靠的题目。</div>
+  {% endif %}
+</form>
+{% endblock %}

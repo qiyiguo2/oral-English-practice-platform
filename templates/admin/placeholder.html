@@ -1,0 +1,20 @@
+{% extends "admin/layout.html" %}
+{% block admin_content %}
+<div class="card">
+  <div class="card-body">
+    <h2 class="h5">{{ section }} <span class="badge text-bg-secondary">{{ issue }}</span></h2>
+    <p class="text-muted">
+      这个入口和权限已经留好，页面内容跟着对应 issue 的详细设计落地。
+      在那之前，这里只列出已经确定的验收点，避免老师点进来看到一张空白页。
+    </p>
+    <ul class="mb-4">
+      {% for item in planned %}<li>{{ item }}</li>{% endfor %}
+    </ul>
+    <p class="small text-muted mb-3">
+      实现时会复用同一套 <code>@admin_required</code> 权限、同一组导航选项卡，
+      以及现在音频管理已经在用的管理员账户（<code>users.is_admin</code>）。
+    </p>
+    <a class="btn btn-outline-primary" href="{{ url_for('admin_home') }}">回到音频管理</a>
+  </div>
+</div>
+{% endblock %}
