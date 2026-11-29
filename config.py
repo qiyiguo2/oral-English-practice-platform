@@ -86,6 +86,11 @@ MAX_UPLOAD_MB = float(os.environ.get("MAX_UPLOAD_MB", "20"))
 # 浏览器根本不存，表现为「登录成功又回到登录页」。只认 true，其余一律当关。
 SESSION_COOKIE_SECURE = os.environ.get("SESSION_COOKIE_SECURE", "false").strip().lower() == "true"
 
+# 登录 cookie 的有效期（天）。不设的话 Flask 发的是「关掉浏览器就没了」的会话 cookie；
+# 设了之后每次请求都会顺延（Flask 默认 SESSION_REFRESH_EACH_REQUEST），
+# 效果是「连续这么多天没来过才需要重新登录」。
+SESSION_LIFETIME_DAYS = float(os.environ.get("SESSION_LIFETIME_DAYS", "7"))
+
 # ------------------------------------------------------------------ 运行模式
 # 这台机是校内云主机，两种用法差别很大，用一个开关切：
 #

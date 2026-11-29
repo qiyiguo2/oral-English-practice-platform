@@ -196,6 +196,109 @@ class TestLoginAndPassword(FreshDbTestCase):
         self.assertEqual(self.client.post("/api/recording").status_code, 401)
 
 
+class TestSessionRevocation(FreshDbTestCase):
+    """issue #9：退出登录 / 改密码后，之前抄下的登录 cookie 立刻作废。"""
+
+    def setUp(self):
+        super().setUp()
+        with mock.patch.object(config, "REGISTER_MODE", "open"):
+            self.assertEqual(self.register("alice").status_code, 302)
+        self.client = self.app.test_client()
+        self.assertEqual(self.login().status_code, 302)
+        self.cookie = self.client.get_cookie("session").value
+
+    def login(self, username="alice", password=PASSWORD):
+        return self.client.post("/login", data={"username": username, "password": password})
+
+    def stale_client(self):
+        """带着登录时抄下的 cookie 的另一台设备。"""
+        client = self.app.test_client()
+        client.set_cookie("session", self.cookie)
+        return client
+
+    def logged_in(self, client):
+        return client.get("/api/me").get_json()["logged_in"]
+
+    def version(self):
+        return self.query("SELECT session_version FROM users WHERE username = 'alice'")[0][0]
+
+    def test_copied_cookie_works_until_logout(self):
+        """前提：这份 cookie 本身是有效的，下面的失效不是别的原因造成的。"""
+        self.assertTrue(self.logged_in(self.stale_client()))
+
+    def test_logout_kills_the_copied_cookie(self):
+        before = self.version()
+        self.assertEqual(self.client.post("/logout").status_code, 302)
+        self.assertEqual(self.version(), before + 1)
+        self.assertFalse(self.logged_in(self.stale_client()), "退出后旧 cookie 必须失效")
+        self.assertFalse(self.logged_in(self.client))
+
+    def test_password_change_kills_other_devices_but_not_this_one(self):
+        other = self.stale_client()
+        self.assertTrue(self.logged_in(other))
+        res = self.client.post("/account", data={
+            "action": "password", "old_password": PASSWORD, "new_password": "brand-new-pass"})
+        self.assertEqual(res.status_code, 200)
+        self.assertFalse(self.logged_in(other), "其他设备上的旧 cookie 必须失效")
+        self.assertTrue(self.logged_in(self.client), "改密码的这台设备不该被踢下线")
+        fresh = self.app.test_client()
+        self.assertEqual(fresh.post("/login", data={
+            "username": "alice", "password": "brand-new-pass"}).status_code, 302)
+
+    def test_failed_password_change_does_not_bump_the_version(self):
+        before = self.version()
+        self.client.post("/account", data={
+            "action": "password", "old_password": "guess-123", "new_password": "brand-new-pass"})
+        self.assertEqual(self.version(), before)
+
+
+class TestCrossSiteWrites(FreshDbTestCase):
+    """issue #9：SameSite 之外，再核对 Origin / Referer 必须是本站。"""
+
+    def test_cross_origin_form_post_is_refused(self):
+        self.add_code("class-a")
+        res = self.register("alice", "class-a")   # client 默认没带来源头，先确认能注册
+        self.assertEqual(res.status_code, 302)
+        other = self.app.test_client()
+        res = other.post("/register", data={
+            "username": "bob", "password": PASSWORD, "confirm": PASSWORD,
+            "nickname": "", "invite_code": "class-a",
+        }, headers={"Origin": "https://evil.example.com"})
+        self.assertEqual(res.status_code, 403)
+        self.assertEqual(self.user_count(), 1)
+
+    def test_cross_origin_json_api_gets_json_403(self):
+        res = self.client.post("/api/practice/session",
+                               json={"practice_type": "vowel", "params": {}},
+                               headers={"Origin": "https://evil.example.com"})
+        self.assertEqual(res.status_code, 403)
+        self.assertIn("跨站", res.get_json()["error"])
+
+    def test_null_origin_is_refused(self):
+        """file:// 页面、沙箱 iframe 发出来的 Origin 是字面量 null。"""
+        res = self.client.post("/login", data={"username": "x", "password": "y"},
+                               headers={"Origin": "null"})
+        self.assertEqual(res.status_code, 403)
+
+    def test_malformed_origin_is_refused_not_a_crash(self):
+        res = self.client.post("/login", data={"username": "x", "password": "y"},
+                               headers={"Origin": "http://localhost:not-a-port"})
+        self.assertEqual(res.status_code, 403)
+
+    def test_same_origin_posts_still_work(self):
+        res = self.client.post("/login", data={"username": "nobody", "password": "wrong"},
+                               headers={"Origin": "http://localhost"})
+        self.assertEqual(res.status_code, 401, "要走到登录校验，而不是被 403 拦下")
+        res = self.client.post("/login", data={"username": "nobody", "password": "wrong"},
+                               headers={"Referer": "http://localhost/login?next=%2F"})
+        self.assertEqual(res.status_code, 401)
+
+    def test_requests_without_origin_or_referer_are_allowed(self):
+        """curl、脚本、运维探针不带来源头；它们没有浏览器自动带 cookie 的能力。"""
+        res = self.client.post("/login", data={"username": "nobody", "password": "wrong"})
+        self.assertEqual(res.status_code, 401)
+
+
 class TestRecordings(FreshDbTestCase):
 
     def signed_in_client(self, username):
@@ -288,6 +391,7 @@ class TestSchemaMigrations(unittest.TestCase):
             self.conn.executescript(init_db.SCHEMA)
             init_db.migrate_words_voice_columns(self.conn)
             init_db.migrate_users_rhythm_columns(self.conn)
+            init_db.migrate_users_session_version_column(self.conn)
         self.conn.commit()
 
     def columns(self, table):
@@ -297,10 +401,11 @@ class TestSchemaMigrations(unittest.TestCase):
         self.migrate()
         self.assertTrue({"audio_f", "audio_m"} <= self.columns("words"))
         self.assertTrue({"round1_seconds", "round2_seconds", "round_gap_seconds",
-                         "overlap_record"} <= self.columns("users"))
+                         "overlap_record", "session_version"} <= self.columns("users"))
         self.assertEqual(self.conn.execute(
-            "SELECT username, round1_seconds, overlap_record FROM users").fetchall(),
-            [("old-student", 1.5, 1)])
+            "SELECT username, round1_seconds, overlap_record, session_version "
+            "FROM users").fetchall(),
+            [("old-student", 1.5, 1, 0)])
         self.assertEqual(self.conn.execute("SELECT word FROM words").fetchall(), [("abandon",)])
         # 后来加的表（邀请码）也要能建出来
         tables = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
