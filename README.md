@@ -1,5 +1,12 @@
 # 英语词汇发音练习平台
 
+> ⚠️ **版权声明**
+> 本项目源代码与文档采用 [MIT License](LICENSE)。`static/audio/` 下的教材配套音频
+> 版权归**北京大学出版社**所有，**不在 MIT 许可范围内**；这些音频仅限本课程教学与
+> 学习使用，不得用于任何商业用途。GitHub 仓库只附带少量演示音频（3 组近似音 +
+> 100 个单词），完整教材音频（约 273 MB / 11,396 个文件）不随仓库分发。详见
+> [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
 按 `docs/design.md` 实现的 MVP：近似音区分、看读译、听读写三个练习模块，
 Flask + SQLite 后端，前端原生 HTML/CSS/JS + Bootstrap 5（CDN），录音用 MediaRecorder API。
 
