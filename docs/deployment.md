@@ -12,7 +12,7 @@
 |------|---------|---------|------|
 | CPU | 1 核 | 2 核 | 密码哈希是 CPU 密集型，1 核够 240 人用，但登录洪峰时会排队 |
 | 内存 | 1 GB | 2 GB | 空闲时整个服务占 58MB，洪峰时（240 人同时登录）涨到 400MB+ |
-| 磁盘 | 5 GB | 10 GB | 代码 273MB（音频）+ 数据库 + 用户录音，按每人每课 10MB 估算 |
+| 磁盘 | 5 GB | 10 GB | 代码约 20MB（含演示音频）+ 完整音频约 273MB + 数据库 + 用户录音，按每人每课 10MB 估算 |
 | 系统 | Rocky 9 / Ubuntu 22.04+ | 同左 | 需要 systemd、nginx 1.20+、Python 3.11+ |
 | 网络 | 内网可达 | 公网 IPv4/IPv6 | 学生设备必须能访问服务器 IP；校内用内网 IP 即可，校外需要公网 IP 或 VPN |
 
@@ -301,6 +301,12 @@ ep scripts/kdf_bench.py
 
 ### 5.1 更新代码
 
+> 完整 `static/audio/` 现在是服务器上的未跟踪资产。正常 `git pull` / `git reset --hard`
+> 不会删除未跟踪文件；**禁止**在部署目录执行 `git clean -fdx`，也不要用
+> `rsync --delete` 把新代码同步到部署目录，它们都会把这些音频清掉。
+> 如果这台机器应当有完整音频，更新前先数一下文件：完整素材约 11,396 个，
+> 明显低于这个数量时先恢复音频，再运行 `init_db.py`。
+
 ```bash
 # 拉取最新代码
 cd /opt/english-practice/app
@@ -314,6 +320,10 @@ ep scripts/init_db.py
 # 重启服务
 sudo systemctl restart english-practice.service
 ```
+
+**首次从含音频的旧历史切换**（2026-11-30 的音频清理，只需做一次）不能直接
+`git pull`：旧历史和新历史没有共同祖先。先把完整音频移出仓库，再 `reset --hard`
+到新历史，最后把音频放回去并重新扫描。具体步骤见 5.1.1。
 
 以前这里是一段手写的 `python -c` 迁移代码，它没设 `row_factory`，一跑就报
 `TypeError: tuple indices must be integers or slices, not str`，还把库路径写死成 `data/app.db`、
@@ -333,6 +343,43 @@ sudo -u englishapp git -C /opt/english-practice/app merge --ff-only refs/remotes
 
 不要为了省这一步给服务账号配 GitHub 私钥 —— 镜像这层隔离是故意的。
 
+#### 5.1.1 音频清理后的首次切换（一次性）
+
+旧历史把完整音频跟踪在 Git 里；新历史只保留演示音频，两段历史没有共同祖先。
+第一次切换不能 `git merge --ff-only`，按下面做（把 `<新历史来源>` 换成镜像路径或
+`origin`；如果服务账号连不上 GitHub，先用能连的账号更新镜像）：
+
+```bash
+# 1. 备份数据库、录音和完整音频
+sudo /opt/english-practice/app/scripts/backup.sh
+sudo tar -czf /var/backups/english-practice/audio-pre-rewrite-$(date +%F).tar.gz \
+    -C /opt/english-practice/app static/audio
+
+# 2. 把完整音频移出仓库，避免 reset 时被当成旧跟踪文件删除
+sudo mkdir -p /opt/english-practice/audio-full
+sudo mv /opt/english-practice/app/static/audio/. /opt/english-practice/audio-full/
+
+# 3. 取新历史并硬切（本地没有未提交改动）
+sudo -u englishapp git -C /opt/english-practice/app \
+    fetch <新历史来源> main:refs/remotes/origin/main
+sudo -u englishapp git -C /opt/english-practice/app \
+    reset --hard refs/remotes/origin/main
+
+# 4. 放回完整音频并重新扫描
+sudo mkdir -p /opt/english-practice/app/static/audio
+sudo cp -a /opt/english-practice/audio-full/. /opt/english-practice/app/static/audio/
+sudo chown -R englishapp:englishapp /opt/english-practice/app/static/audio
+sudo -u englishapp /opt/english-practice/venv/bin/python \
+    /opt/english-practice/app/scripts/init_db.py
+
+# 5. 重启并抽查页面/音频
+sudo systemctl restart english-practice.service
+```
+
+切换后，完整音频是**未跟踪**文件，日常 `git pull` 不会动它。确认
+`git -C /opt/english-practice/app status --short` 里没有大量音频变更；如果有，
+说明白名单或 `.gitignore` 没生效，先停下来核对。
+
 ### 5.2 备份数据库
 
 ```bash
@@ -350,8 +397,8 @@ sudo KEEP_DAYS=30 /opt/english-practice/app/scripts/backup.sh /mnt/nas/english-p
 录音每天是整份打包，录音多了以后备份目录会按「录音总量 × 保留天数」增长，留意磁盘。
 
 `static/audio/` 下的教材音频和老师后来在管理页上传的音频**不在 backup.sh 的备份范围里**；
-`data/audio-trash/`（管理页删除音频的回收站）同样不在。这两块是老师那边唯一的素材，
-建议单独定期打包，例如：
+`data/audio-trash/`（管理页删除音频的回收站）同样不在。Git 也不再跟踪完整音频，
+服务器上的这份就是主副本，必须单独定期打包，例如：
 
 ```bash
 sudo tar -czf /var/backups/english-practice/audio-$(date +%Y%m%d).tar.gz \

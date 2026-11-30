@@ -21,9 +21,23 @@ python -m venv .venv
 
 pip install -r requirements.txt
 
-python scripts/init_db.py         # 建表 + 306 个手写种子词 + 扫描 static/audio（词库共 5033 词）
+python scripts/init_db.py         # 建表 + 306 个手写种子词 + 扫描 static/audio 演示音频
 python app.py                     # 打开 http://127.0.0.1:5000
 ```
+
+## 仓库里的音频范围
+
+完整的教材配套录音（3A / 3B / 4A 与 Quiz3000，约 273 MB、11,396 个文件）**不随 Git
+仓库分发**，版权归北京大学出版社，仅用于本课程教学与学习演示。GitHub 仓库只保留：
+
+- `pan-pen`、`sing-sin`、`big-beg` 三组近似音，每组 20 个单词音频 + 20 个整句音频；
+- 100 个教材 3A 单词的男女声双轨朗读，词表见 `scripts/demo_audio_words.txt`。
+
+合计 320 个文件、约 16 MB；根目录 `.gitignore` 用白名单控制，其余音频默认不入库。
+需要完整音频时，请从课程素材包恢复到 `static/audio/`，再运行 `scripts/init_db.py`。
+`init_db.py` 以磁盘为准清理题目：如果 `static/audio` 被临时移走或只剩演示子集，
+不要把它指向有完整数据的库。Qoder Sites 公网静态版使用单独部署工作区里的压缩音频，
+不受这里影响。
 
 `init_db.py` 会重复执行（`CREATE TABLE IF NOT EXISTS`）。扫描以磁盘和词表为准：某道近似音题目、
 某个句子题、某个 Quiz3000 词对应的音频文件删掉之后，再跑一遍会把库里那行也清掉；
@@ -31,6 +45,9 @@ python app.py                     # 打开 http://127.0.0.1:5000
 `python scripts/init_db.py --reset`，这会删除所有账号、练习记录和邀请码：
 要输入 `RESET` 确认（非交互环境加 `--yes`），删之前会把库备份成 `data/app.db.bak-<时间>`，
 录音目录整体改名为 `data/recordings.bak-<时间>`。
+
+> **音频清理后注意**：不要在 `static/audio` 被移走或只剩演示子集时运行 `init_db.py`；
+> 它会按磁盘现状清理近似音组和 Quiz3000 词条。等完整音频恢复后再扫描。
 
 **本地第一次注册会被邀请码挡住**（`REGISTER_MODE` 默认 `invite`，见「注册保护」一节）。
 开发机上要么先发个码，要么显式关掉闸门：
@@ -139,13 +156,18 @@ templates/homework/   学生作业页：未完成 / 已完成但可继续尝试 
 templates/mode_notice.html
                       本地模式下有人访问 /login /register 时给的解释页
 static/css/style.css  自定义样式
+static/audio/README.md
+                      仓库音频范围、白名单与恢复说明
 static/audio/vowel/   近似音单词音频，命名 n.m-word.f.wav / n.m-word.m.wav
+                      （仓库只有 pan-pen / sing-sin / big-beg 三组）
 static/audio/sentence/
                       近似音整句音频，命名 n.m-word.f.mp3 / n.m-word.m.mp3
-static/audio/word/    单词朗读音频（教材 3A），登记到 words.audio_path
+                      （与上面三组对应）
+static/audio/word/    教材 3A 单轨音频（完整素材才有；仓库演示集不含）
 static/audio/word3000/
-                      课堂背诵词男女声各一份，命名 word.f.mp3 / word.m.mp3，
+                      男女声朗读，命名 word.f.mp3 / word.m.mp3，
                       登记到 words.audio_f / audio_m
+                      （仓库只带 100 个演示词，完整词表 4,977 个）
 data/app.db           SQLite 数据库
 data/recordings/      用户朗读录音（已 gitignore，不进版本库）
 data/audio-trash/     管理员删除音频后的回收站，按删除时间分目录（已 gitignore）
@@ -432,8 +454,9 @@ Windows 第一次会问是否允许 Python 访问网络，勾「专用网络」�
    同名即自动匹配，如 `abandon.mp3`）
 3. 浏览器语音合成兜底
 
-词库里的 5033 个词现在每一条都有真人朗读了，所以正常情况下第 2、3 条轮不到；
-本地导入留给「以后新加的词还没配音频」和「想换成自己的录音」这两种场景。
+完整部署里词库 5033 个词每一条都有真人朗读；GitHub 仓库只带 100 个演示词和
+三组近似音，所以新克隆的本地库默认只有这些音频。第 2、3 条仍然留给本地导入和
+浏览器语音合成。
 
 近似音模块的音频来自 `static/audio/vowel/`（单词）和 `static/audio/sentence/`（整句），
 词库单词的音频来自 `static/audio/word/`（教材 3A，登记到 `words.audio_path`）和
