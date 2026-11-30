@@ -509,3 +509,10 @@ python scripts/init_db.py                               # 扫描并写 audio_f /
   戴耳机最干净，蓝牙外放则几乎一定听得到底音。要只含自己声音的回放就把开关关掉。
 - 开发服务器 `debug` 默认关闭（`FLASK_DEBUG=true` 可打开），
   模板改动需要重启进程才会生效。
+
+## 许可
+
+源代码与文档采用 [MIT License](LICENSE)。`static/audio/` 下的教材配套音频版权归
+北京大学出版社，不在 MIT 许可范围内；仓库当前只带少量演示音频，完整素材不随仓库
+分发，仅限本课程教学与学习使用，不得用于商业用途。详见
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
