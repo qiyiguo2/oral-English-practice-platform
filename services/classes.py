@@ -124,7 +124,9 @@ def homework_totals(conn, user_ids):
     """user_id → 作业总分（已确认作业的个人成绩之和）。
 
     个人成绩按确认时锁定的口径：score_method='best' 取最高的 best_n 次尝试的
-    平均分，否则取全部尝试的平均分。未确认的作业不参与总成绩。
+    平均分，否则取全部尝试的平均分。未确认的作业不参与总成绩；已交卷次数没到
+    homework.min_attempts 的按「未完成」处理，也不计入 —— 和作业统计页
+    （homework.build_stats 的 final=None）保持同一口径。
     老库只有 homework_id 列、作业表还没建时，退回原来的「全部尝试平均」。
     """
     if not user_ids or not _homework_column(conn):
@@ -133,7 +135,7 @@ def homework_totals(conn, user_ids):
     try:
         rows = conn.execute(
             "SELECT s.user_id, s.homework_id, s.total, s.correct_count, "
-            "       h.score_method, h.best_n "
+            "       h.score_method, h.best_n, h.min_attempts "
             "FROM practice_sessions s JOIN homework h ON h.id = s.homework_id "
             "WHERE s.finished = 1 AND h.confirmed_at IS NOT NULL "
             "  AND s.user_id IN (%s)" % placeholders,
@@ -160,12 +162,15 @@ def homework_totals(conn, user_ids):
         score = row["correct_count"] * 100.0 / total if total else 0.0
         bucket = buckets.setdefault(
             (row["user_id"], row["homework_id"]),
-            {"scores": [], "method": row["score_method"], "best_n": row["best_n"]})
+            {"scores": [], "method": row["score_method"], "best_n": row["best_n"],
+             "min_attempts": row["min_attempts"]})
         bucket["scores"].append(score)
 
     totals = {}
     for (user_id, _), bucket in buckets.items():
         scores = bucket["scores"]
+        if len(scores) < int(bucket["min_attempts"] or 1):
+            continue        # 次数不够 = 未完成，不计入总分（见 build_stats 的 final=None）
         if bucket["method"] == "best" and bucket["best_n"]:
             scores = sorted(scores, reverse=True)[:int(bucket["best_n"])]
         if scores:

@@ -147,6 +147,25 @@ def as_count(value, fallback):
         raise ValueError("题目数量至少为 1")
     return min(number, config.MAX_QUESTION_COUNT)
 
+
+def as_time_limit(value, fallback):
+    """近似音每题限时：取练习页输入框的值，夹到 1~30 秒。
+
+    边界与练习页输入框、作业布置共用 homework.VOWEL_TIME_LIMIT 这一份。
+    普通练习以前固定读账号默认值，输入框填多少都不生效；现在以请求为准，
+    缺省、null、非数字或无穷大退回 fallback（账号默认值）。
+    """
+    if value is MISSING or value is None:
+        return fallback
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return fallback
+    if not math.isfinite(number):
+        return fallback
+    low, high, _default = homework.VOWEL_TIME_LIMIT
+    return max(low, min(high, number))
+
 def begin_session(user):
     """登录 / 注册成功：重开一份会话，登记会话版本号。
 
@@ -571,6 +590,26 @@ def scripts_js(filename):
     return send_from_directory(os.path.join(BASE_DIR, "scripts"), filename)
 
 
+def _homework_recording_owner(name, teacher_id):
+    """这份录音是否出现在这位老师自己布置的作业里。
+
+    结果页允许「作业创建者」老师回看学生成绩（见 result_page），音频沿用同一条
+    边界：文件必须真的被某份作业的作答记录引用过，且那份作业的 created_by 是他。
+    不做「管理员可以听全站任何录音」；老库还没建作业相关表时按无权限处理。
+    """
+    try:
+        row = get_db().execute(
+            "SELECT 1 FROM practice_records r "
+            "JOIN practice_sessions s ON s.id = r.session_id "
+            "JOIN homework h ON h.id = s.homework_id "
+            "WHERE r.recording_path = ? AND h.created_by = ? LIMIT 1",
+            (f"{recording_prefix()}/{name}", teacher_id),
+        ).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return bool(row)
+
+
 @app.route("/recordings/<path:filename>")
 def recordings(filename):
     """用户上传的朗读音频，不放在 static 下，避免被当成源码目录。
@@ -581,14 +620,21 @@ def recordings(filename):
     而录音里往往有学生自报家门。写入侧 own_recording_path() 早就在比归属了，
     读取侧不比对等于是半个漏洞。
 
-    不是本人一律 404，不用 403 —— 403 等于承认「这个文件确实存在」。
+    老师回看自己布置的作业是唯一的例外：结果页已经放行，页面上的「我的朗读」
+    必须能播。除此之外（包括其他老师、普通练习的录音）不是本人一律 404，
+    不用 403 —— 403 等于承认「这个文件确实存在」。
     """
     name = filename.replace("\\", "/")
     if "/" in name:                       # 录音是平铺的，带子目录的都不是我们发的
         abort(404)
     user = current_user()
-    if not user or recording_owner(name) != user["id"]:
+    if not user:
         abort(404)
+    if recording_owner(name) != user["id"]:
+        allowed = (user.get("is_admin")
+                   and _homework_recording_owner(name, user["id"]))
+        if not allowed:
+            abort(404)
     return send_from_directory(recording_dir(), name)
 
 
@@ -1594,7 +1640,10 @@ def api_vowel_questions():
     else:
         mode = data.get("mode", "word")
         group_key = data.get("group_key", "")
-        time_limit = practice_profile()["time_limit"]
+        # 自由练习的限时由页面输入框决定（曾经这里固定读账号默认值，
+        # 前端填多少都不生效）；非法值退回账号默认值
+        time_limit = as_time_limit(data.get("time_limit", MISSING),
+                                   practice_profile()["time_limit"])
 
     builder = VOWEL_BUILDERS.get(mode)
     if builder is None:

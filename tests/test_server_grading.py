@@ -108,6 +108,26 @@ class TestVowelGrading(GradingTestCase):
         self.assertEqual({r[0] for r in self.query(
             "SELECT is_correct FROM practice_records WHERE session_id = ?", sid)}, {0})
 
+    def test_free_practice_honors_requested_time_limit(self):
+        """普通练习的限时以页面输入框为准；曾固定用账号默认值，输入框形同虚设。"""
+        default = self.query(
+            "SELECT time_limit FROM users WHERE username = 'alice'")[0][0]
+        cases = [(9, 9), (0.5, 1), (99, 30), ("abc", default)]
+        for sent, expected in cases:
+            sid = self.new_session("vowel")
+            res = self.alice.post("/api/vowel/questions", json={
+                "group_key": "sheep-ship", "count": 2, "time_limit": sent,
+                "session_id": sid,
+            })
+            self.assertEqual(res.status_code, 200, res.get_json())
+            self.assertEqual(res.get_json()["time_limit"], expected, sent)
+
+        # 没带这个字段（旧前端）时退回账号默认值
+        sid = self.new_session("vowel")
+        res = self.alice.post("/api/vowel/questions", json={
+            "group_key": "sheep-ship", "count": 2, "session_id": sid})
+        self.assertEqual(res.get_json()["time_limit"], default)
+
     def test_right_answers_are_counted_even_if_flagged_wrong(self):
         sid = self.new_session("vowel")
         questions = self.vowel_questions(sid)

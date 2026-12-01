@@ -537,6 +537,17 @@ class HomeworkTestCase(unittest.TestCase):
             conn.close()
         return {row["user_id"]: row["homework_total"] for row in roster}[user_id]
 
+    def test_incomplete_homework_is_not_counted_in_class_total(self):
+        """次数没到 min_attempts = 未完成，不计入「作业总分」（和统计页同一口径）。"""
+        hw = self.create(min_attempts="2")
+        self.add_finished(3, hw["id"], 4)      # 只交了 1 次 100 分，还不够最少次数
+        self.admin.post("/admin/homework/%d/confirm" % hw["id"], data={
+            "method": "all", "best_n": "1", "pass_score": "60"})
+        self.assertEqual(self.class_total(3), 0.0)
+
+        self.add_finished(3, hw["id"], 2)      # 补到 2 次：100 和 50
+        self.assertEqual(self.class_total(3), 75.0)
+
     def test_export_xlsx_has_one_sheet_per_class(self):
         hw = self.create(title="导出测试作业", min_attempts="1",
                          class_ids=[self.class1, self.class2])
@@ -579,6 +590,44 @@ class HomeworkTestCase(unittest.TestCase):
         # 老师回看学生结果时没有「再次尝试作业」：开始按钮只属于学生本人
         self.assertNotIn("再次尝试此作业", teacher_view)
         self.assertIn("返回账号页", teacher_view)
+
+    def test_teacher_can_play_recordings_of_own_homework(self):
+        """老师回看自己布置的作业：结果页上的「我的朗读」不能 404；其他老师仍不行。"""
+        hw = self.create()
+        self.add_finished(3, hw["id"], 4)
+        session_id = self.query("SELECT id FROM practice_sessions")[0]["id"]
+
+        name = "u3_0123456789ab.webm"
+        os.makedirs(app_module.recording_dir(), exist_ok=True)
+        with open(os.path.join(app_module.recording_dir(), name), "wb") as fh:
+            fh.write(b"fake-audio")
+        self.execute(
+            "INSERT INTO practice_records(session_id, seq, question_json, user_answer, "
+            "is_correct, recording_path) VALUES(?, 1, '{}', 'x', 1, ?)",
+            session_id, "%s/%s" % (app_module.recording_prefix(), name))
+
+        owner_view = self._client(3).get("/recordings/" + name)
+        self.assertEqual(owner_view.status_code, 200)
+        owner_view.close()
+        teacher_view = self.admin.get("/recordings/" + name)
+        self.assertEqual(teacher_view.status_code, 200)
+        teacher_view.close()
+        self.assertEqual(self.teacher2.get("/recordings/" + name).status_code, 404)
+        self.assertEqual(self._client(4).get("/recordings/" + name).status_code, 404)
+
+        # 不属于任何作业的普通练习录音，老师仍然不能听
+        plain = "u3_baadf00d1234.webm"
+        with open(os.path.join(app_module.recording_dir(), plain), "wb") as fh:
+            fh.write(b"fake-audio")
+        self.execute(
+            "INSERT INTO practice_sessions(user_id, practice_type, total, correct_count, "
+            "wrong_count, finished) VALUES(3, 'read-translate', 1, 1, 0, 1)")
+        plain_session = self.query("SELECT MAX(id) AS id FROM practice_sessions")[0]["id"]
+        self.execute(
+            "INSERT INTO practice_records(session_id, seq, question_json, user_answer, "
+            "is_correct, recording_path) VALUES(?, 1, '{}', 'x', 1, ?)",
+            plain_session, "%s/%s" % (app_module.recording_prefix(), plain))
+        self.assertEqual(self.admin.get("/recordings/" + plain).status_code, 404)
 
     def test_result_page_offers_homework_retry_until_the_limit(self):
         hw = self.create(min_attempts="1", max_attempts="2")
